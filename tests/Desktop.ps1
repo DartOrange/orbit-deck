@@ -22,7 +22,7 @@ public static class Probe {
 }
 '@ -ReferencedAssemblies System.Drawing
 [void][Probe]::SetProcessDPIAware()
-$exe = (Resolve-Path "$PSScriptRoot/../demo/OrbitDeck.exe").Path
+$exe = (Resolve-Path "$PSScriptRoot/../OrbitDeck.exe").Path
 [void][Reflection.Assembly]::LoadFile($exe)
 $env:ORBITDECK_TEST_ID=[guid]::NewGuid().ToString()
 $deck=Join-Path ([IO.Path]::GetTempPath()) "OrbitDeck-$env:ORBITDECK_TEST_ID/deck.json"

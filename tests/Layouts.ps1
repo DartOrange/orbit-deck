@@ -1,7 +1,11 @@
 param([Parameter(Mandatory=$true)][string]$Output)
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName PresentationFramework,PresentationCore,WindowsBase
-$assembly=[Reflection.Assembly]::LoadFrom((Resolve-Path "$PSScriptRoot/../demo/OrbitDeck.exe").Path)
+$exe=(Resolve-Path "$PSScriptRoot/../OrbitDeck.exe").Path
+$hash=(Get-FileHash $exe).Hash
+if ($hash -ne (Get-FileHash "$PSScriptRoot/../demo/OrbitDeck.exe").Hash -or
+    "$hash  OrbitDeck.exe" -ne (Get-Content "$PSScriptRoot/../demo/SHA256SUMS" -Raw).Trim()) {throw 'Packaged executables or checksum differ'}
+$assembly=[Reflection.Assembly]::LoadFrom($exe)
 $profile=[OrbitDeck.Profile]::Sample()
 $profile.Items[4].Tint='#FFFFFF'
 $profile.Items[4].Background='#E52845'

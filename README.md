@@ -4,7 +4,7 @@ A configurable shortcut menu for Windows games and desktop applications. Call up
 
 ## Run
 
-Start [OrbitDeck.exe](demo/OrbitDeck.exe) on Windows 10 or 11 with .NET Framework 4.8. No installer, elevated permissions, network or game files required. The EXE contains the sample deck and all icons.
+Double-click [OrbitDeck.exe](./OrbitDeck.exe) in the project root on Windows 10 or 11 with .NET Framework 4.8. No installer, elevated permissions, network or game files required. The EXE contains the sample deck and all icons.
 
 1. On first launch choose **Test overlay** to rehearse. Select **Squad → Rally**; settings should report **Ctrl+G** without sending any keys.
 2. In **Commands**, click a command to edit it. Click its shortcut, hold e.g. **Shift + I + 1** or **J + G + H** together and release. Up to eight non-modifier keys plus Ctrl, Shift and Alt can overlap. This is a chord, not a timed sequence. Choose a glyph, icon color, item background and intensity. Select **Done** to return.
@@ -42,9 +42,10 @@ Use the .NET 10 SDK on Windows with the .NET Framework 4.8 targeting pack. There
 ```powershell
 dotnet restore --locked-mode
 dotnet build -c Release --no-restore
-Copy-Item bin/Release/net48/OrbitDeck.exe demo/OrbitDeck.exe
-Get-FileHash demo/OrbitDeck.exe -Algorithm SHA256
+Get-FileHash ./OrbitDeck.exe -Algorithm SHA256
 ```
+
+Release builds update the root executable, its identical [demo copy](demo/OrbitDeck.exe) and the [SHA-256 checksum](demo/SHA256SUMS).
 
 The [offscreen check](tests/Layouts.ps1) loads the packaged executable to verify input order, navigation, hover cancellation and item hit testing, then renders the settings pages and layouts. The [interactive desktop check](tests/Desktop.ps1) uses a temporary deck and its own borderless receiver. Close OrbitDeck first and leave the desktop idle during the check. Run in Windows PowerShell at 100% display scaling with at least 1110 × 790 available. Use an existing, private output directory for screenshots.
 

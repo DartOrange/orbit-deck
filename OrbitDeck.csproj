@@ -17,4 +17,12 @@
     <Reference Include="System.Runtime.Serialization" />
     <Compile Remove="tests/**/*.cs" />
   </ItemGroup>
+  <Target Name="PackageOrbitDeck" AfterTargets="Build" Condition="'$(Configuration)' == 'Release' and '$(DesignTimeBuild)' != 'true'">
+    <Copy SourceFiles="$(TargetPath)" DestinationFolder="$(MSBuildProjectDirectory)" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="$(TargetPath)" DestinationFolder="$(MSBuildProjectDirectory)/demo" SkipUnchangedFiles="true" />
+    <GetFileHash Files="$(TargetPath)" Algorithm="SHA256">
+      <Output TaskParameter="Hash" PropertyName="ExecutableHash" />
+    </GetFileHash>
+    <WriteLinesToFile File="demo/SHA256SUMS" Lines="$(ExecutableHash.ToLowerInvariant())  $(TargetFileName)" Overwrite="true" WriteOnlyWhenDifferent="true" />
+  </Target>
 </Project>
