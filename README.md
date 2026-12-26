@@ -30,7 +30,9 @@ Controls accept a single key with optional Ctrl, Alt or Shift, or the middle / s
 ### Tuning individual items
 
 - Open a command or use **⋯** beside a folder. Choose **Click** or **Hover** independently of the menu defaults. With hover enabled choose **Custom** for a local 50–3000 ms delay. Keyboard and wheel navigation wait for confirmation.
-- In **Appearance**, adjust **Wheel radius** (distance to the middle of a sector), **Item size** (radial thickness) and **Gap between items**. The center and gaps do not select commands. **Overlay size** scales the whole layout.
+- **Appearance → Overlay labels** starts with just the menu. Turn on **Title**, **Item hint** and **Key guide** independently. These choices are saved per menu.
+- Drag or type **Wheel radius** (80–640 px to the middle of a sector), **Item size** (32–400 px radial thickness) and **Gap between items** (0–240 px at the sector midpoint). Press Enter or leave the field to apply a number. Changing radius or thickness may adjust the other to preserve the neutral center. Crowded levels limit the gap to leave each command selectable. The configured gap still applies on levels with more room.
+- **Overlay size** scales the layout. Large menus scale down to fit the monitor without moving the center. The overlay pointer starts at the center on open and on folder changes, with no selection until deliberate movement or navigation. In **Keep target focused** mode the pointer is virtual; the system cursor stays put to avoid moving the camera.
 - Item fills start transparent. Select **Transparent** or set background opacity to 0% to see through the item. The outline indicates selection. Use **Hue…** for hue, saturation and brightness, then **Use & save color**. Custom swatches are shared between menus; right-click a swatch to remove it without changing existing items.
 
 ### If a shortcut does not work

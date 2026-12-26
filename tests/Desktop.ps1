@@ -161,6 +161,19 @@ try {
     Start-Deck
     $peer.Activate()
     Assert-Focus $peer.Handle
+    [void][Probe]::SetCursorPos(($cx-280),($cy+110))
+    Pump-Events 90
+    Send-TestKey 119
+    Confirm-Overlay
+    $opened=[System.Windows.Forms.Cursor]::Position
+    if ($opened.X -ne $cx -or $opened.Y -ne $cy) {throw 'System cursor was not centered on open'}
+    Send-TestKey 27
+    Assert-Focus $peer.Handle
+    $returned=[System.Windows.Forms.Cursor]::Position
+    if ($returned.X -ne ($cx-280) -or $returned.Y -ne ($cy+110)) {throw 'Original pointer position not restored'}
+    [void][Probe]::SetCursorPos($cx,$cy)
+    Pump-Events 100
+    Write-Output 'Off-center opening, centering and cursor restoration passed'
     Send-TestKey 119
     Confirm-Overlay
     Save-View wheel ($cx-360) ($cy-370) 720 740

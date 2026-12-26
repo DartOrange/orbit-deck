@@ -21,7 +21,8 @@ partial class Overlay : Window
     readonly Action<Entry,bool> finished;
     System.Drawing.Point original, anchor;
     Point position;
-    bool ready, closed, moved, keyboard;
+    bool ready, closed, moved, keyboard, centered;
+    int levelStarted;
     int pendingKey, modifierTap, dwell;
     IntPtr handle, originalWindow;
     public bool Capturing => ready && !closed;
@@ -32,6 +33,12 @@ partial class Overlay : Window
     {
         InitializeComponent();
         profile = Face.StyleSet = p;
+        Face.Resize();
+        HeaderPanel.Visibility = p.ShowHeading ? Visibility.Visible : Visibility.Collapsed;
+        FooterPanel.Visibility = p.ShowHint || p.ShowGuide ? Visibility.Visible : Visibility.Collapsed;
+        Hint.Visibility = p.ShowHint ? Visibility.Visible : Visibility.Collapsed;
+        Guide.Visibility = p.ShowGuide ? Visibility.Visible : Visibility.Collapsed;
+        if (p.ShowHint && p.ShowGuide) Guide.Margin=new Thickness(0,5,0,0);
         rehearsal = test;
         finished = done;
         Background = new SolidColorBrush(Color.FromArgb((byte)(p.Shade*255/100),5,6,16));
@@ -75,16 +82,26 @@ partial class Overlay : Window
             Finish(null,false);
             return;
         }
-        double scale = Math.Min(profile.Scale / 100.0, Math.Min(ActualHeight/670, ActualWidth/570));
-        Box.Height = 660 * scale;
-        Box.Width = 560 * scale;
+        Fit(ActualWidth,ActualHeight);
         UpdateLayout();
+        // Only warp the system pointer when we own the foreground. A focused
+        // game must not receive a synthetic camera move from opening the menu.
         if (!KeepFocus) SetCursorPos(anchor.X,anchor.Y);
         GetCursorPos(out anchor);
         Level();
         ready = true;
         Opacity = 1;
         timer.Start();
+    }
+
+    void Fit(double width,double height)
+    {
+        // Only scale the menu. Reserve symmetric space for labels so that a
+        // changing hint never shifts the wheel or shrinks the text.
+        double margin=profile.ShowHint ? (profile.ShowGuide ? 150 : 110) :
+            profile.ShowGuide ? 70 : profile.ShowHeading ? 40 : 0;
+        double available=Math.Min(width,height-2*Math.Min(margin,height/4))-10;
+        Box.Width=Box.Height=Math.Min(Face.Side*profile.Scale/100.0,Math.Max(1,available));
     }
 
     void Level()
@@ -94,28 +111,39 @@ partial class Overlay : Window
         Heading.Text = (rehearsal ? "TEST   /   " : "") + DeckName + "   /   " + Face.Level;
         Guide.Text = profile.Previous + "  /  " + profile.Next + "   Navigate      " + profile.Choose +
             "   Select      " + profile.Back + "   Back      Esc   Close";
-        position = new Point(250,250);
-        MovePointer();
+        levelStarted=Environment.TickCount;
         moved = keyboard = false;
-        Pointer.Visibility = Visibility.Hidden;
+        pendingKey=modifierTap=0;
+        centered=true;
+        position = Face.Center;
+        MovePointer();
+        Pointer.Visibility = profile.Cursor=="Hidden" ? Visibility.Hidden : Visibility.Visible;
+        Face.PointerAtCenter=Pointer.Visibility==Visibility.Visible;
         Select(-1,false);
     }
     void MovePointer()
     {
-        var point = Face.TranslatePoint(position,this);
+        var point = Face.TransformToAncestor(Surface).Transform(position);
         var t = (TranslateTransform)Pointer.RenderTransform;
         t.X = point.X;
         t.Y = point.Y;
     }
 
+    public void MousePacket(int x,int y,int timestamp)
+    {
+        // Low-level callbacks may still contain movement queued before the warp
+        // or before the current folder opened. Both timestamps wrap at 32 bits.
+        if (unchecked(timestamp-levelStarted)<=0) return;
+        Motion(x,y);
+    }
     public void Motion(int x, int y)
     {
         if (!Capturing || (x == anchor.X && y == anchor.Y)) return;
         var dpi = VisualTreeHelper.GetDpi(this);
-        double ratio = Box.Height / 660 * dpi.DpiScaleX;
-        position.X = Math.Max(0, Math.Min(500,position.X+(x-anchor.X)/ratio));
-        position.Y = Math.Max(0, Math.Min(500,position.Y+(y-anchor.Y)/ratio));
-        var center = new Point(250,250);
+        double ratio = Box.Height / Face.Side * dpi.DpiScaleX;
+        position.X = Math.Max(0, Math.Min(Face.Side,position.X+(x-anchor.X)/ratio));
+        position.Y = Math.Max(0, Math.Min(Face.Side,position.Y+(y-anchor.Y)/ratio));
+        var center = Face.Center;
         var vector = position-center;
         double edge=profile.Wheel.Outer-5;
         if (profile.Shape == "Wheel" && vector.Length > edge)
@@ -126,10 +154,12 @@ partial class Overlay : Window
     {
         if (!moved) return;
         moved = false;
-        Pointer.Visibility = Visibility.Visible;
+        if (centered && (position-Face.Center).Length<10) return;
+        centered=false;
+        if (Face.PointerAtCenter) { Face.PointerAtCenter=false; Face.InvalidateVisual(); }
+        Pointer.Visibility = profile.Cursor=="Hidden" ? Visibility.Hidden : Visibility.Visible;
         MovePointer();
         int i = Face.Hit(position);
-        if (keyboard && (position-new Point(250,250)).Length < 9) return;
         if (keyboard || Face.Selected != i) Select(i,true);
         keyboard = false;
     }
@@ -166,7 +196,9 @@ partial class Overlay : Window
         int n = Face.Items.Count;
         int i = Face.Selected;
         keyboard = true;
-        position = new Point(250,250);
+        centered=true;
+        Face.PointerAtCenter=false;
+        position = Face.Center;
         Pointer.Visibility = Visibility.Hidden;
         Select(i < 0 ? (direction > 0 ? 0 : n-1) : (i+n+direction)%n,false);
     }

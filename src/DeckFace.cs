@@ -13,9 +13,16 @@ sealed class DeckFace : FrameworkElement
     public List<Entry> Items;
     public string Level = "Main menu";
     public int Selected = -1;
+    public bool PointerAtCenter;
     public double Progress;
     const double Tau = 2 * PI;
-    static readonly Point Center = new(250,250);
+    public double Side => StyleSet.Shape=="Wheel" ? Max(500,2*StyleSet.Wheel.Outer+24) : 500;
+    public Point Center => new(Side/2,Side/2);
+    public void Resize()
+    {
+        Width=Height=Side;
+        InvalidateVisual();
+    }
     static readonly Dictionary<string, SolidColorBrush> brushes = new();
     public static SolidColorBrush Ink(string hex)
     {
@@ -29,7 +36,7 @@ sealed class DeckFace : FrameworkElement
         return brush;
     }
 
-    static Point Polar(double r, double a) => new(250 + r * Sin(a), 250 - r * Cos(a));
+    Point Polar(double r, double a) => new(Center.X + r * Sin(a), Center.Y - r * Cos(a));
     Rect Cell(int i)
     {
         int n = Items.Count;
@@ -65,7 +72,7 @@ sealed class DeckFace : FrameworkElement
         double inner=wheel.Inner, outer=wheel.Outer;
         if (span==Tau) return new CombinedGeometry(GeometryCombineMode.Exclude,
             new EllipseGeometry(Center,outer,outer),new EllipseGeometry(Center,inner,inner));
-        double half=(span-wheel.Gap/(double)wheel.Radius)/2;
+        double half=(span-wheel.GapFor(Items.Count)/wheel.Radius)/2;
         double a = angle-half, b = angle+half;
         var path = new StreamGeometry();
         using (var c = path.Open())
@@ -90,7 +97,7 @@ sealed class DeckFace : FrameworkElement
     protected override void OnRender(DrawingContext dc)
     {
         if (Items == null) return;
-        dc.DrawRectangle(Brushes.Transparent,null,new Rect(0,0,500,500));
+        dc.DrawRectangle(Brushes.Transparent,null,new Rect(0,0,Side,Side));
         var p = StyleSet;
         var ring=p.Wheel;
         bool wheel = p.Shape == "Wheel", stack = p.Shape == "Stack";
@@ -102,13 +109,18 @@ sealed class DeckFace : FrameworkElement
             for (int i=0; i<120; i++)
                 dc.DrawLine(new Pen(Ink(i%5 == 0 ? p.Accent : "#626781"), 1.4),
                     Polar(ring.Outer+3, i*Tau/120), Polar(ring.Outer+(i%5 == 0 ? 7 : 5), i*Tau/120));
-            var hubScale=Min(1,(ring.Inner-7)/88);
-            dc.PushTransform(new ScaleTransform(hubScale,hubScale,250,250));
+            var hubScale=Min(Max(1,ring.Radius/300.0),(ring.Inner-7)/88);
+            dc.PushTransform(new ScaleTransform(hubScale,hubScale,Center.X,Center.Y));
             dc.DrawEllipse(Ink("#151725"), new Pen(Ink("#393C53"), 1.5), Center, 88,88);
-            Label(dc, current == null ? "ORBITDECK" : current.Folder ? "FOLDER" : "COMMAND",
-                250,221,12,accent,145);
-            Label(dc, current?.Name ?? Level,250,250,21,"#FFFFFF",152);
-            Label(dc, current?.Caption ?? (n + " items"),250,279,15,"#B4B5CD",142);
+            if (PointerAtCenter)
+                Label(dc,Level,Center.X,Center.Y-32,18,"#FFFFFF",145);
+            else
+            {
+                Label(dc, current == null ? "ORBITDECK" : current.Folder ? "FOLDER" : "COMMAND",
+                    Center.X,Center.Y-29,12,accent,145);
+                Label(dc, current?.Name ?? Level,Center.X,Center.Y,21,"#FFFFFF",152);
+            }
+            Label(dc, current?.Caption ?? (n + " items"),Center.X,Center.Y+29,15,"#B4B5CD",142);
             dc.Pop();
         }
         for (int i=0; i<n; i++)
@@ -135,9 +147,9 @@ sealed class DeckFace : FrameworkElement
             string foreground = light ? "#101221" : active ? "#FFFFFF" : "#D7DAED";
             double x = pt.X, y = pt.Y;
             bool only = mode == "Icon only", noIcon = mode == "Name + key";
-            double room=(Tau*ring.Radius/n-ring.Gap);
-            double itemScale=wheel ? Min(ring.Size/112.0,Min(1.1,room/74)) : 1;
-            double width = stack ? 190 : wheel ? Min(114,room*.84/itemScale) : rect.Width-12;
+            double room=Tau*ring.Radius/n-ring.GapFor(n);
+            double itemScale=wheel ? Min(Max(.42,ring.Size/112.0),Min(3,room/74)) : 1;
+            double width = stack ? 190 : wheel ? Min(114,Min(room*.84,ring.Size*.9)/itemScale) : rect.Width-12;
             dc.PushTransform(new ScaleTransform(itemScale,itemScale,x,y));
             if (!noIcon)
             {
@@ -165,7 +177,7 @@ sealed class DeckFace : FrameworkElement
             dc.Pop();
             if (e.Folder)
             {
-                var at = wheel ? Polar(ring.Outer-9,angle) : new Point(rect.Right-12,rect.Top+12);
+                var at = wheel ? Polar(ring.Outer-Min(9,ring.Size*.12),angle) : new Point(rect.Right-12,rect.Top+12);
                 dc.DrawEllipse(Ink(tint),null,at,3.5,3.5);
             }
         }

@@ -2,21 +2,20 @@
  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:local="clr-namespace:OrbitDeck"
  Title="OrbitDeck overlay" WindowStyle="None" ResizeMode="NoResize" AllowsTransparency="True"
  ShowInTaskbar="False" Topmost="True" Cursor="None" FontFamily="Segoe UI" Foreground="White">
- <Grid>
-  <Viewbox x:Name="Box" Stretch="Uniform">
-   <StackPanel Width="560" Height="660">
-    <Border HorizontalAlignment="Center" CornerRadius="16" Background="#F0141624" Padding="18,8">
-     <TextBlock x:Name="Heading" FontWeight="SemiBold" FontSize="16" MaxWidth="490" TextTrimming="CharacterEllipsis"/>
-    </Border>
-    <local:DeckFace x:Name="Face" Width="500" Height="500" HorizontalAlignment="Center"/>
-    <Border CornerRadius="14" Background="#F0141624" Padding="18,10" HorizontalAlignment="Center">
-     <StackPanel>
-      <TextBlock x:Name="Hint" TextWrapping="Wrap" MaxWidth="510" TextAlignment="Center" FontSize="15"/>
-      <TextBlock x:Name="Guide" Foreground="#C1C6E2" TextAlignment="Center" FontSize="14" Margin="0,5,0,0"/>
-     </StackPanel>
-    </Border>
-   </StackPanel>
+ <Grid x:Name="Surface">
+  <Grid.RowDefinitions><RowDefinition/><RowDefinition Height="Auto"/><RowDefinition/></Grid.RowDefinitions>
+  <Border x:Name="HeaderPanel" HorizontalAlignment="Center" VerticalAlignment="Bottom" CornerRadius="16" Background="#F0141624" Padding="18,8">
+   <TextBlock x:Name="Heading" FontWeight="SemiBold" FontSize="16" MaxWidth="490" TextTrimming="CharacterEllipsis"/>
+  </Border>
+  <Viewbox x:Name="Box" Grid.Row="1" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center">
+   <local:DeckFace x:Name="Face"/>
   </Viewbox>
-  <Canvas IsHitTestVisible="False"><Path x:Name="Pointer" Stroke="Black" StrokeThickness="1.7" Fill="White"/></Canvas>
+  <Border x:Name="FooterPanel" Grid.Row="2" VerticalAlignment="Top" CornerRadius="14" Background="#F0141624" Padding="18,10" HorizontalAlignment="Center">
+   <StackPanel>
+    <TextBlock x:Name="Hint" TextWrapping="Wrap" MaxWidth="510" TextAlignment="Center" FontSize="15"/>
+    <TextBlock x:Name="Guide" Foreground="#C1C6E2" TextAlignment="Center" FontSize="14" MaxWidth="510" TextWrapping="Wrap"/>
+   </StackPanel>
+  </Border>
+  <Canvas Grid.RowSpan="3" IsHitTestVisible="False"><Path x:Name="Pointer" Stroke="Black" StrokeThickness="1.7" Fill="White"/></Canvas>
  </Grid>
 </Window>

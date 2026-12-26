@@ -106,6 +106,7 @@ partial class Editor : Window
             Tabs.Children.Add(button);
         }
         Preview.StyleSet = draft;
+        Preview.Resize();
         Preview.Level = path.Count == 0 ? "Main menu" : path.Peek().Name;
         Preview.Items = Items;
         PreviewTitle.Text = DeckName + "    /    " + draft.Shape;
@@ -387,21 +388,84 @@ partial class Editor : Window
         slider.ValueChanged += (_,_) => { set((int)slider.Value); value.Text=(int)slider.Value+suffix; };
         Panel.Children.Add(slider);
     }
+    void WheelControls()
+    {
+        var ring=draft.Wheel;
+        var note=Text("",12,"#B3B7D3");
+        note.TextWrapping=TextWrapping.Wrap;
+        note.Margin=new Thickness(0,5,0,0);
+        var refreshers=new List<Action>();
+        bool syncing=false;
+        void Sync()
+        {
+            syncing=true;
+            foreach (var refresh in refreshers) refresh();
+            syncing=false;
+            Preview.Resize();
+            note.Text=$"Diameter: {ring.Outer*2:0} px before scaling";
+            if (Items.Count>1 && ring.GapFor(Items.Count)<ring.Gap)
+                note.Text+=$"   ·   Gap limited to {ring.GapFor(Items.Count):0.#} px on this level";
+        }
+        void Measure(string label,int min,int max,Func<int> get,Action<int> set)
+        {
+            var row=new DockPanel { Margin=new Thickness(0,8,0,0) };
+            var box=new TextBox { Width=62,Padding=new Thickness(6,3,6,3),TextAlignment=TextAlignment.Right,
+                ToolTip=$"{min}–{max} px",MaxLength=4 };
+            DockPanel.SetDock(box,Dock.Right);
+            row.Children.Add(box);
+            row.Children.Add(Text(label+"  ·  "+min+"–"+max+" px",13,"#BEC1DA"));
+            var slider=new Slider { Minimum=min,Maximum=max,TickFrequency=1,IsSnapToTickEnabled=true,
+                IsMoveToPointEnabled=true,SmallChange=1,LargeChange=10 };
+            void Commit()
+            {
+                if (int.TryParse(box.Text,out int value)) set(Math.Max(min,Math.Min(max,value)));
+                Sync();
+            }
+            box.LostKeyboardFocus+=(_,_)=>Commit();
+            box.PreviewKeyDown+=(_,e)=>{
+                if (e.Key!=Key.Enter) return;
+                e.Handled=true;
+                Commit();
+                box.SelectAll();
+            };
+            slider.ValueChanged+=(_,_)=>{
+                if (syncing) return;
+                set((int)slider.Value);
+                Sync();
+            };
+            refreshers.Add(()=>{ slider.Value=get(); box.Text=get().ToString(); });
+            Panel.Children.Add(row);
+            Panel.Children.Add(slider);
+        }
+        Measure("Wheel radius",WheelSettings.MinRadius,WheelSettings.MaxRadius,()=>ring.Radius,ring.SetRadius);
+        Measure("Item size",WheelSettings.MinSize,WheelSettings.MaxSize,()=>ring.Size,ring.SetSize);
+        Measure("Gap between items",0,WheelSettings.MaxGap,()=>ring.Gap,v=>ring.Gap=v);
+        Panel.Children.Add(note);
+        Sync();
+    }
+
     void Appearance()
     {
         Header("Appearance","Choose a layout and adjust the overlay.");
         Choice("Layout",Profile.Shapes,draft.Shape,v=>draft.Shape=v);
-        if (draft.Shape=="Wheel")
+        Caption("Overlay labels  ·  Leave all off for menu only");
+        var labels=new WrapPanel();
+        void Toggle(string name,bool enabled,Action<bool> set)
         {
-            var ring=draft.Wheel;
-            Range("Wheel radius",118,180,2,ring.Radius," px",v=>{ ring.Radius=v; Preview.InvalidateVisual(); });
-            Range("Item size",64,124,2,ring.Size," px",v=>{ ring.Size=v; Preview.InvalidateVisual(); });
-            Range("Gap between items",0,24,1,ring.Gap," px",v=>{ ring.Gap=v; Preview.InvalidateVisual(); });
+            var button=Btn((enabled ? "✓  " : "○  ")+name,()=>{ set(!enabled); Rebuild(); },enabled);
+            button.Padding=new Thickness(10,7,10,7);
+            button.Margin=new Thickness(0,0,5,4);
+            labels.Children.Add(button);
         }
+        Toggle("Title",draft.ShowHeading,v=>draft.ShowHeading=v);
+        Toggle("Item hint",draft.ShowHint,v=>draft.ShowHint=v);
+        Toggle("Key guide",draft.ShowGuide,v=>draft.ShowGuide=v);
+        Panel.Children.Add(labels);
+        if (draft.Shape=="Wheel") WheelControls();
         Choice("Item display",Profile.Styles,draft.Display,v=>draft.Display=v);
         Palette("Accent",draft.Accent,v=>draft.Accent=v,false);
         Choice("Pointer",Profile.Cursors,draft.Cursor,v=>draft.Cursor=v);
-        Choice("Tooltip descriptions",new[]{"Show","Hide"},draft.Descriptions ? "Show" : "Hide",v=>draft.Descriptions=v=="Show");
+        if (draft.ShowHint) Choice("Tooltip descriptions",new[]{"Show","Hide"},draft.Descriptions ? "Show" : "Hide",v=>draft.Descriptions=v=="Show");
         Range("Overlay size",60,160,5,draft.Scale,"%",v=>draft.Scale=v);
         Range("Background dimming",0,90,5,draft.Shade,"%",v=>draft.Shade=v);
     }

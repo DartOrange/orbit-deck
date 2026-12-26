@@ -60,11 +60,25 @@ public class Entry
 
 public class WheelSettings
 {
+    public const int MinRadius=80, MaxRadius=640, MinSize=32, MaxSize=400, MaxGap=240;
+    public const int MinCenter=30;
     public int Radius { get; set; } = 160;
     public int Size { get; set; } = 124;
     public int Gap { get; set; } = 6;
     public double Inner => Radius - Size/2.0;
     public double Outer => Radius + Size/2.0;
+    // A shared menu can have very different item counts at each level.
+    public double GapFor(int count) => count<=1 ? 0 : Math.Min(Gap,2*Math.PI*Radius/count-32);
+    public void SetRadius(int value)
+    {
+        Radius=value;
+        Size=Math.Min(Size,2*(Radius-MinCenter));
+    }
+    public void SetSize(int value)
+    {
+        Size=value;
+        Radius=Math.Max(Radius,MinCenter+(Size+1)/2);
+    }
 }
 
 public class DeliverySettings
@@ -96,6 +110,9 @@ public class Profile
     public string OpenFolder { get; set; } = "Click";
     public string Execute { get; set; } = "Click";
     public bool Descriptions { get; set; } = true;
+    public bool ShowHeading { get; set; }
+    public bool ShowHint { get; set; }
+    public bool ShowGuide { get; set; }
     public int Dwell { get; set; } = 500;
     public int Scale { get; set; } = 100;
     public int Shade { get; set; } = 0;
@@ -130,7 +147,9 @@ public class Profile
     public void Validate()
     {
         void Require(bool ok, string message) { if (!ok) throw new InvalidDataException(message); }
-        Require(Wheel.Radius is >= 118 and <= 180 && Wheel.Size is >= 64 and <= 124 && Wheel.Gap is >= 0 and <= 24
+        Require(Wheel.Radius is >= WheelSettings.MinRadius and <= WheelSettings.MaxRadius
+            && Wheel.Size is >= WheelSettings.MinSize and <= WheelSettings.MaxSize
+            && Wheel.Inner>=WheelSettings.MinCenter && Wheel.Gap is >= 0 and <= WheelSettings.MaxGap
             && Delivery.Delay is >= 0 and <= 600 && Delivery.Hold is >= 40 and <= 500
             && Delivery.Lead is >= 0 and <= 150, "Invalid wheel or delivery settings.");
         Require(Shapes.Contains(Shape) && Cursors.Contains(Cursor) && IsColor(Accent)

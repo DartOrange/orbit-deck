@@ -112,6 +112,39 @@ function Read-Alpha([string]$name,$x,$y) {
 if ((Read-Alpha 'custom-ring' 282 110) -ne 0 -or (Read-Alpha 'custom-ring' 282 390) -lt 120) {throw 'Incorrect sector alpha'}
 $profile.Wheel=[OrbitDeck.WheelSettings]::new()
 Write-Output 'Sector opacity, radius, size and non-selectable gaps passed'
+$ring=$profile.Wheel
+$additional=1..4 | ForEach-Object { [OrbitDeck.Entry]::new() }
+foreach ($extra in $additional) { $profile.Items.Add($extra) }
+foreach ($r in 80,160,640) {
+    foreach ($s in 32,124,400) {
+        foreach ($gap in 0,240) {
+            $ring.SetRadius($r)
+            $ring.SetSize($s)
+            $ring.Gap=$gap
+            $profile.Validate()
+            $face.Resize()
+            $mid=$face.Center.X
+            if ($ring.Inner -lt 30 -or $mid -lt $ring.Outer+8) {throw 'Wheel geometry clipped'}
+            foreach ($index in 0..11) {
+                $a=$index*[Math]::PI/6
+                $x=$mid+$ring.Radius*[Math]::Sin($a)
+                $y=$mid-$ring.Radius*[Math]::Cos($a)
+                if ($face.Hit([Windows.Point]::new($x,$y)) -ne $index) {throw "Unreachable $index at $r/$s/$gap"}
+                if ($gap) {
+                    $b=$a+[Math]::PI/12
+                    $x=$mid+$ring.Radius*[Math]::Sin($b)
+                    $y=$mid-$ring.Radius*[Math]::Cos($b)
+                    if ($face.Hit([Windows.Point]::new($x,$y)) -ne -1) {throw 'Wide gap selected a command'}
+                }
+            }
+        }
+    }
+}
+$ring.SetRadius(80)
+if ($ring.Size -ne 100) {throw 'Radius must preserve center clearance'}
+foreach ($extra in $additional) { [void]$profile.Items.Remove($extra) }
+$profile.Wheel=[OrbitDeck.WheelSettings]::new()
+Write-Output '18 geometry combinations with 12 sectors, wide gaps and center clearance passed'
 $library=[OrbitDeck.DeckLibrary]::new()
 $library.Current.Menu=$profile
 $editor=[Activator]::CreateInstance($assembly.GetType('OrbitDeck.Editor'),@($library,$null,$null))
@@ -151,7 +184,13 @@ foreach ($tab in 1,2,3) {
     Show-Page "tab$tab"
 }
 Write-Output 'Settings views rendered'
+$profile.ShowHeading=$true
+$profile.ShowGuide=$true
+$profile.Wheel.SetRadius(640)
+$profile.Wheel.SetSize(400)
+$profile.Wheel.Gap=240
 $editor.GetType().GetMethod('AddMenu',$flags).Invoke($editor,@($true))
+$library.Current.Menu.ShowHint=$true
 $library.Current.Name='Work'
 $library.Current.Menu.Items[0].Name='Search'
 $library.Current.Menu.Shape='Grid'
@@ -161,9 +200,15 @@ try {
     $library.Save($savePath)
     $loaded=[OrbitDeck.DeckLibrary]::Load($savePath)
     if (!$loaded.Palette.Contains('#00FF00')) {throw 'Lost custom palette'}
+    if (!$loaded.Current.Menu.ShowHeading -or !$loaded.Current.Menu.ShowHint -or !$loaded.Current.Menu.ShowGuide -or
+        $loaded.Decks[0].Menu.ShowHint -or $loaded.Current.Menu.Wheel.Outer -ne 840 -or
+        $loaded.Current.Menu.Wheel.Gap -ne 240) {throw 'Menu labels or extended sizes did not persist'}
     if ($loaded.Current.Name -ne 'Work' -or $loaded.Current.Menu.Open.Code -ne 120 -or
         $loaded.Decks[0].Menu.Items[0].Name -ne 'Map' -or $loaded.Decks[0].Menu.Shape -ne 'Wheel') {throw 'Menu data leaked'}
     $editor.GetType().GetMethod('SelectMenu',$flags).Invoke($editor,@(0))
+    $profile.ShowHeading=$profile.ShowGuide=$false
+    $profile.Wheel=[OrbitDeck.WheelSettings]::new()
+    $editor.GetType().GetMethod('Refresh',$flags).Invoke($editor,$null)
     Show-Page 'menus'
     if ($editor.DeckName -ne 'Default') {throw 'Switch failed'}
     Write-Output 'Duplicate, edit, switch, save, reload and menu independence passed'
@@ -177,15 +222,69 @@ function New-Overlay {
     $window=[Activator]::CreateInstance($overlayType,@($profile,$true,$result))
     $window.Width=900
     $window.Height=800
-    $box=$window.FindName('Box')
-    $box.Height=660
-    $box.Width=560
+    [void]$overlayType.GetMethod('Fit',$flags).Invoke($window,@(900.0,800.0))
     $window.Measure([Windows.Size]::new(900,800))
     $window.Arrange([Windows.Rect]::new(0,0,900,800))
+    $window.Content.Measure([Windows.Size]::new(900,800))
+    $window.Content.Arrange([Windows.Rect]::new(0,0,900,800))
+    $window.Content.UpdateLayout()
     $overlayType.GetField('ready',$flags).SetValue($window,$true)
     [void]$overlayType.GetMethod('Level',$flags).Invoke($window,$null)
     return $window
 }
+function Assert-Centered($window) {
+    $pointer=$window.FindName('Pointer')
+    $face=$window.FindName('Face')
+    $transform=$pointer.RenderTransform
+    if ([math]::Abs($transform.X-450) -gt 1 -or [math]::Abs($transform.Y-400) -gt 1) {
+        throw "Uncentered pointer: $($transform.X), $($transform.Y)"
+    }
+    if ($face.Selected -ne -1 -or $overlayType.GetField('hover',$flags).GetValue($window).IsRunning) {throw 'Accidental initial hover'}
+}
+foreach ($shape in 'Wheel','Grid','Stack') {
+    $profile.Shape=$shape
+    $profile.Execute='Hover'
+    $window=New-Overlay
+    Assert-Centered $window
+    if ($window.FindName('Face').Center.X -ne 250) {throw 'Unexpected default center'}
+    if ($window.FindName('Pointer').Visibility -ne 'Visible' -or $window.FindName('HeaderPanel').Visibility -ne 'Collapsed' -or
+        $window.FindName('FooterPanel').Visibility -ne 'Collapsed') {throw 'Expected menu-only defaults and dot pointer'}
+    $epoch=$overlayType.GetField('levelStarted',$flags).GetValue($window)
+    $window.MousePacket(500,300,$epoch-1)
+    $window.MousePacket(2,-3,$epoch+1)
+    $overlayType.GetMethod('ProcessMotion',$flags).Invoke($window,$null)
+    Assert-Centered $window
+    if ($shape -eq 'Wheel') {Save-Layout $window.Content 900 800 'overlay-only'}
+    $window.Finish($null,$false)
+}
+$profile.Execute='Click'
+$profile.Shape='Wheel'
+$profile.Wheel.SetRadius(640)
+$profile.Wheel.SetSize(400)
+$profile.Wheel.Gap=240
+foreach ($options in 0,1,2,4,7) {
+    $profile.ShowHeading=($options -band 1) -ne 0
+    $profile.ShowHint=($options -band 2) -ne 0
+    $profile.ShowGuide=($options -band 4) -ne 0
+    $window=New-Overlay
+    Assert-Centered $window
+    foreach ($label in 'HeaderPanel','Hint','Guide') {
+        $expected=@{HeaderPanel=$profile.ShowHeading; Hint=$profile.ShowHint; Guide=$profile.ShowGuide}
+        if (($window.FindName($label).Visibility -eq 'Visible') -ne $expected[$label]) {throw "Wrong visibility: $label"}
+    }
+    $box=$window.FindName('Box')
+    if ($box.Height -gt 800 -or $box.Width -gt 900) {throw 'Max wheel larger than viewport'}
+    $window.Motion(360,0)
+    $overlayType.GetMethod('ProcessMotion',$flags).Invoke($window,$null)
+    if ($window.FindName('Face').Selected -ne 2) {throw 'Scaled wheel pointer mismatch'}
+    if ($options -eq 7) {Save-Layout $window.Content 900 800 'overlay-full'}
+    $window.MouseReleased(1,0)
+    Assert-Centered $window
+    $window.Finish($null,$false)
+}
+$profile.ShowHeading=$profile.ShowHint=$profile.ShowGuide=$false
+$profile.Wheel=[OrbitDeck.WheelSettings]::new()
+Write-Output 'Menu-only defaults, label options, stale motion, jitter and centered folder entry passed'
 $overlay=New-Overlay
 1..3 | ForEach-Object { $overlay.Step(1) }
 $overlay.MouseReleased(1,0)

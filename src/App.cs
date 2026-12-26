@@ -257,7 +257,7 @@ sealed class App : Application
         if (up && releaseOpener == button) { releaseOpener = 0; return new IntPtr(1); }
         if (active != null && active.Capturing)
         {
-            if (msg == 0x200) active.Motion(Marshal.ReadInt32(data),Marshal.ReadInt32(data,4));
+            if (msg == 0x200) active.MousePacket(Marshal.ReadInt32(data),Marshal.ReadInt32(data,4),Marshal.ReadInt32(data,16));
             if (up)
             {
                 int mods = Modifiers;
