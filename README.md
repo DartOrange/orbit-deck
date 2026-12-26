@@ -29,6 +29,9 @@ Controls accept a single key with optional Ctrl, Alt or Shift, or the middle / s
 
 ### Tuning individual items
 
+- Choose **Commands → a command → Display → Key only** to show just the shortcut, including all keys in a chord. For a menu-wide default, choose **Appearance → Item display → Key only**. Folders without a shortcut show their icon and name instead.
+- Use **Choose image…** on a command or folder to import PNG, JPEG, BMP, GIF (first frame) or ICO files up to 32 MB and 64 megapixels. The menu stores a 160 × 160 PNG copy with the original proportions and transparency, not the file path. You can move or delete the original. **Replace image…** changes it; **Remove** restores the built-in icon. Switching to **Key only** hides the picture without deleting it.
+
 - Open a command or use **⋯** beside a folder. Choose **Click** or **Hover** independently of the menu defaults. With hover enabled choose **Custom** for a local 50–3000 ms delay. Keyboard and wheel navigation wait for confirmation.
 - **Appearance → Overlay labels** starts with just the menu. Turn on **Title**, **Item hint** and **Key guide** independently. These choices are saved per menu.
 - Drag or type **Wheel radius** (80–640 px to the middle of a sector), **Item size** (32–400 px radial thickness) and **Gap between items** (0–240 px at the sector midpoint). Press Enter or leave the field to apply a number. Changing radius or thickness may adjust the other to preserve the neutral center. Crowded levels limit the gap to leave each command selectable. The configured gap still applies on levels with more room.

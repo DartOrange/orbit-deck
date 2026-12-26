@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Runtime.Serialization.Json;
 using System.Windows.Input;
+using System.Windows.Media.Imaging;
 
 namespace OrbitDeck;
 
@@ -44,6 +45,26 @@ public class Entry
     public string Name { get; set; } = "New command";
     public string Hint { get; set; } = "";
     public string Icon { get; set; } = "Bolt";
+    string iconPng;
+    BitmapSource picture;
+    bool pictureLoaded;
+    public string IconPng
+    {
+        get => iconPng;
+        set { iconPng=value; picture=null; pictureLoaded=false; }
+    }
+    internal BitmapSource Picture
+    {
+        get
+        {
+            if (!pictureLoaded)
+            {
+                picture=IconImage.Decode(iconPng);
+                pictureLoaded=true;
+            }
+            return picture;
+        }
+    }
     public string Tint { get; set; } = "";
     public string Background { get; set; } = "";
     public int Opacity { get; set; } = 65;
@@ -54,6 +75,11 @@ public class Entry
     public List<Entry> Children { get; set; }
     public bool Folder => Children != null;
     public string Caption => Folder ? Children.Count + " items" : Key.ToString();
+    public string DisplayMode(Profile p)
+    {
+        var mode=Display=="Default" ? p.Display : Display;
+        return Folder && mode=="Key only" ? "Icon + name" : mode;
+    }
     public bool OnHover(Profile p) => (Trigger == "Default" ? Folder ? p.OpenFolder : p.Execute : Trigger) == "Hover";
     public int Delay(Profile p) => Dwell == 0 ? p.Dwell : Dwell;
 }
@@ -99,7 +125,7 @@ public class Profile
     public static bool IsColor(string color) => color?.Length==7 && color[0]=='#' && color.Skip(1).All(Uri.IsHexDigit);
     public const int Capacity = 12;
     public static readonly string[] Colors = { "#AD98FF", "#55E2C1", "#6BB9FF", "#FFBA72", "#FF82AC", "#D3EA72", "#E52845", "#FFFFFF" };
-    public static readonly string[] Styles = { "Icon + key", "Icon only", "Icon + name", "Name + key" };
+    public static readonly string[] Styles = { "Icon + key", "Icon only", "Key only", "Icon + name", "Name + key" };
     public static readonly string[] Modes = { "Click", "Hover" };
     public static readonly string[] Shapes = { "Wheel", "Grid", "Stack" };
     public static readonly string[] Cursors = { "Dot", "Crosshair", "Arrow", "Hidden" };

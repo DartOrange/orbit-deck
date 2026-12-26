@@ -153,6 +153,93 @@ function Show-Page($name) {
     Save-Layout $editor.Content 1088 750 "layout-$name"
 }
 Show-Page 'menu'
+# Exercise the same import path as the file picker with a wide, transparent image.
+$imageLibrary=[OrbitDeck.DeckLibrary]::new()
+$imageMenu=$imageLibrary.Current.Menu
+$imageMenu.Display='Key only'
+$imageEditor=[Activator]::CreateInstance($assembly.GetType('OrbitDeck.Editor'),@($imageLibrary,$null,$null))
+$editImage=$imageEditor.GetType().GetMethod('Edit',$flags)
+$import=$imageEditor.GetType().GetMethod('ImportImage',$flags)
+$pictureName='wide-'+[guid]::NewGuid()
+$picturePath=[string](Join-Path $Output "$pictureName.png")
+$imageDeck=Join-Path $Output "$pictureName.json"
+$fixture=[Windows.Controls.Canvas]::new()
+$oval=[Windows.Shapes.Ellipse]::new()
+$oval.Width=360
+$oval.Height=180
+$oval.Fill=[Windows.Media.Brushes]::Lime
+[void]$fixture.Children.Add($oval)
+Save-Layout $fixture 360 180 $pictureName
+try {
+    $item=$imageMenu.Items[0]
+    $item.Key=[OrbitDeck.Binding]::new(49,1)
+    $item.Display='Key only'
+    $editImage.Invoke($imageEditor,@($item))
+    Save-Layout $imageEditor.Content 1088 750 'key-only-editor'
+    $import.Invoke($imageEditor,@($item,$picturePath))
+    if (!$item.IconPng -or $item.Display -ne 'Icon + key') {throw 'Image did not become visible'}
+    $folder=$imageMenu.Items[2]
+    if ($folder.DisplayMode($imageMenu) -ne 'Icon + name') {throw 'Folder lost its label'}
+    $editImage.Invoke($imageEditor,@($folder))
+    $import.Invoke($imageEditor,@($folder,$picturePath))
+    [IO.File]::Delete($picturePath)
+    $previous=$folder.IconPng
+    [IO.File]::WriteAllText($picturePath,'bad image')
+    $import.Invoke($imageEditor,@($folder,$picturePath))
+    if ($previous -ne $folder.IconPng) {throw 'Bad image replaced a working icon'}
+    [IO.File]::Delete($picturePath)
+    $imageLibrary.Save($imageDeck)
+    if ([IO.File]::ReadAllText($imageDeck).Contains($pictureName)) {throw 'Stored source path'}
+    $loadedImages=[OrbitDeck.DeckLibrary]::Load($imageDeck)
+    $copy=$loadedImages.Current.Menu.Clone()
+    $customFace=[Activator]::CreateInstance($assembly.GetType('OrbitDeck.DeckFace'))
+    $customFace.Items=$copy.Items
+    $customFace.StyleSet=$copy
+    $customFace.Resize()
+    $copy.Items[1].Display='Key only'
+    $copy.Items[1].Key=$profile.Items[1].Key
+    foreach ($shape in 'Wheel','Stack','Grid') {
+        $copy.Shape=$shape
+        $customFace.InvalidateVisual()
+        Save-Layout $customFace 500 500 "pictures-$shape"
+    }
+    $png=[Windows.Media.Imaging.BitmapFrame]::Create([uri](Join-Path $Output 'pictures-Wheel.png'))
+    foreach ($xy in @(@(250,77),@(410,237))) {
+        $pixel=[byte[]]::new(4)
+        $png.CopyPixels([Windows.Int32Rect]::new($xy[0],$xy[1],1,1),$pixel,4,0)
+        if ($pixel[1] -lt 240 -or $pixel[2] -gt 20) {throw 'Custom icon missing after save and copy'}
+    }
+    if ((Read-Alpha 'pictures-Wheel' 250 64) -ne 0) {throw 'Wide icon was stretched'}
+    $copy.Items[0].Display='Key only'
+    $customFace.InvalidateVisual()
+    Save-Layout $customFace 500 500 'picture-hidden'
+    $copy.Items[0].IconPng=$null
+    $copy.Items[0].Name='Another name'
+    $customFace.InvalidateVisual()
+    Save-Layout $customFace 500 500 'key-without-image'
+    if ((Get-FileHash "$Output/picture-hidden.png").Hash -ne (Get-FileHash "$Output/key-without-image.png").Hash) {
+        throw 'Key only included an icon or name'
+    }
+    $copy.Items[0].Key=$profile.Items[3].Key
+    $customFace.InvalidateVisual()
+    Save-Layout $customFace 500 500 'key-changed'
+    if ((Get-FileHash "$Output/key-changed.png").Hash -eq (Get-FileHash "$Output/key-without-image.png").Hash) {
+        throw 'Key only did not render the new shortcut'
+    }
+    $savedEditor=[Activator]::CreateInstance($assembly.GetType('OrbitDeck.Editor'),@($loadedImages,$null,$null))
+    Save-Layout $savedEditor.Content 1088 750 'picture-list'
+    $editImage.Invoke($savedEditor,@($loadedImages.Current.Menu.Items[0]))
+    Save-Layout $savedEditor.Content 1088 750 'picture-editor'
+    $removeButton=$savedEditor.FindName('Panel').Children | Where-Object {$_ -is [Windows.Controls.DockPanel]} |
+        ForEach-Object {$_.Children} | Where-Object {$_.Content -eq 'Remove'}
+    $removeButton.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))
+    if ($loadedImages.Current.Menu.Items[0].IconPng) {throw 'Remove left the image in place'}
+    $savedEditor.GetType().GetMethod('CancelEdit',$flags).Invoke($savedEditor,$null)
+    if (!$loadedImages.Current.Menu.Items[0].IconPng) {throw 'Cancel did not restore the image'}
+    Write-Output 'Key only, custom icons, aspect ratio, file independence and invalid replacement passed'
+} finally {
+    foreach ($path in $picturePath,$imageDeck) {if (Test-Path $path) {[IO.File]::Delete($path)}}
+}
 $editor.GetType().GetMethod('Edit',$flags).Invoke($editor,@($profile.Items[4]))
 Show-Page 'entry'
 $picker=[Windows.Controls.StackPanel]::new()

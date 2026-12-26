@@ -128,7 +128,7 @@ sealed class DeckFace : FrameworkElement
             var e = Items[i];
             bool active = Selected == i;
             var tint = e.Tint == "" ? p.Accent : e.Tint;
-            string mode = e.Display == "Default" ? p.Display : e.Display;
+            string mode = e.DisplayMode(p);
             double angle = i*Tau/n;
             var rect = Cell(i);
             Point pt = wheel ? Polar(ring.Radius, angle) : new Point(rect.Left + rect.Width/2, rect.Top + rect.Height/2);
@@ -146,26 +146,40 @@ sealed class DeckFace : FrameworkElement
             bool light = filled && e.Opacity >= 60 && .2126*bg.R+.7152*bg.G+.0722*bg.B>155;
             string foreground = light ? "#101221" : active ? "#FFFFFF" : "#D7DAED";
             double x = pt.X, y = pt.Y;
-            bool only = mode == "Icon only", noIcon = mode == "Name + key";
+            bool only = mode == "Icon only", noIcon = mode == "Name + key", keyOnly = mode == "Key only";
             double room=Tau*ring.Radius/n-ring.GapFor(n);
             double itemScale=wheel ? Min(Max(.42,ring.Size/112.0),Min(3,room/74)) : 1;
             double width = stack ? 190 : wheel ? Min(114,Min(room*.84,ring.Size*.9)/itemScale) : rect.Width-12;
             dc.PushTransform(new ScaleTransform(itemScale,itemScale,x,y));
-            if (!noIcon)
+            if (keyOnly)
+            {
+                var key=new FormattedText(e.Caption,CultureInfo.CurrentUICulture,FlowDirection.LeftToRight,
+                    new Typeface("Segoe UI Semibold"),stack ? 20 : 26,Ink(e.Tint!="" ? tint : foreground),
+                    VisualTreeHelper.GetDpi(this).PixelsPerDip);
+                double fit=Min(1,(stack ? rect.Width-24 : width)/key.Width);
+                dc.PushTransform(new ScaleTransform(fit,fit,x,y));
+                dc.DrawText(key,new Point(x-key.Width/2,y-key.Height/2));
+                dc.Pop();
+            }
+            else if (!noIcon)
             {
                 double scale = stack ? 1 : wheel && n > 9 ? 1.03 : only ? 1.65 : 1.36;
                 double ix = stack && !only ? x-119 : x;
                 double iy = y - (stack || only ? 0 : 13);
                 dc.PushTransform(new TranslateTransform(ix-12*scale,iy-12*scale));
                 dc.PushTransform(new ScaleTransform(scale,scale));
-                dc.DrawGeometry(null,new Pen(Ink("#98101322"),3.6) {LineJoin=PenLineJoin.Round},Icons.Paths[e.Icon]);
-                dc.DrawGeometry(null, new Pen(Ink(e.Tint != "" ? tint : light || active || filled ? foreground : tint), 1.8)
-                    {LineJoin=PenLineJoin.Round, StartLineCap=PenLineCap.Round, EndLineCap=PenLineCap.Round},
-                    Icons.Paths[e.Icon]);
+                if (e.Picture!=null) dc.DrawImage(e.Picture,new Rect(0,0,24,24));
+                else
+                {
+                    dc.DrawGeometry(null,new Pen(Ink("#98101322"),3.6) {LineJoin=PenLineJoin.Round},Icons.Paths[e.Icon]);
+                    dc.DrawGeometry(null, new Pen(Ink(e.Tint != "" ? tint : light || active || filled ? foreground : tint), 1.8)
+                        {LineJoin=PenLineJoin.Round, StartLineCap=PenLineCap.Round, EndLineCap=PenLineCap.Round},
+                        Icons.Paths[e.Icon]);
+                }
                 dc.Pop(); dc.Pop();
             }
             if (noIcon) Label(dc,e.Name,stack ? x-50 : x,stack ? y : y-13,16,foreground,width);
-            if (!only)
+            if (!only && !keyOnly)
             {
                 var caption = mode == "Icon + name" ? e.Name : e.Folder ? e.Name + "  ›" : e.Caption;
                 double font = Min(16, Max(10, width * 1.7 / Max(1,caption.Length)));

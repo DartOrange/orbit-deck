@@ -89,6 +89,11 @@ partial class Editor : Window
             StrokeLineJoin=PenLineJoin.Round, StrokeStartLineCap=PenLineCap.Round, StrokeEndLineCap=PenLineCap.Round });
         return new Viewbox { Width=size, Height=size, Child=canvas };
     }
+    FrameworkElement ItemIcon(Entry e,double size)
+    {
+        if (e.Picture!=null) return new Image { Source=e.Picture,Width=size,Height=size,Stretch=Stretch.Uniform };
+        return Glyph(e.Icon,e.Tint=="" ? draft.Accent : e.Tint,size);
+    }
     void Refresh()
     {
         StopRecording();
@@ -160,7 +165,7 @@ partial class Editor : Window
         foreach (var entry in Items)
         {
             var row = new DockPanel();
-            var tile = new Border { Child=Glyph(entry.Icon,entry.Tint=="" ? draft.Accent : entry.Tint),
+            var tile = new Border { Child=ItemIcon(entry,entry.Picture==null ? 21 : 28),
                 Width=34, Height=34, Background=Ink(entry.Background=="" ? "#323149" : entry.Background), CornerRadius=new CornerRadius(7),
                 Margin=new Thickness(0,0,11,0) };
             row.Children.Add(tile);
@@ -311,12 +316,59 @@ partial class Editor : Window
         Refresh();
         Scroller.ScrollToVerticalOffset(offset);
     }
+    void ChooseImage(Entry entry)
+    {
+        var dialog=new Microsoft.Win32.OpenFileDialog {
+            Title="Choose an icon image",
+            Filter="Images|*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.ico",
+            CheckFileExists=true
+        };
+        if (dialog.ShowDialog(this)==true) ImportImage(entry,dialog.FileName);
+    }
+    void ImportImage(Entry entry,string path)
+    {
+        string encoded;
+        try { encoded=IconImage.Import(path); }
+        catch (Exception ex) when (ex is System.IO.InvalidDataException or System.IO.IOException or UnauthorizedAccessException or
+            FormatException or NotSupportedException or ArgumentException or InvalidOperationException or
+            System.Runtime.InteropServices.COMException)
+        {
+            UpdateStatus(ex is System.IO.InvalidDataException ? ex.Message :
+                "Cannot open image. Try a PNG, JPEG, BMP, GIF or ICO file.",true);
+            return;
+        }
+        entry.IconPng=encoded;
+        if (entry.DisplayMode(draft) is "Key only" or "Name + key")
+            entry.Display=entry.Folder ? "Icon + name" : "Icon + key";
+        Rebuild();
+        UpdateStatus("Image added. Save & close to keep it in this menu.");
+    }
+    void ImageRow(Entry entry)
+    {
+        var row=new DockPanel { Margin=new Thickness(0,9,0,0) };
+        row.Children.Add(new Border { Child=ItemIcon(entry,31),Background=Ink("#30334B"),
+            Width=40,Height=40,CornerRadius=new CornerRadius(7),Margin=new Thickness(0,0,8,0) });
+        if (!string.IsNullOrEmpty(entry.IconPng))
+        {
+            var reset=Btn("Remove",()=>{ entry.IconPng=null; Rebuild(); });
+            reset.Margin=new Thickness(8,0,0,0);
+            DockPanel.SetDock(reset,Dock.Right);
+            row.Children.Add(reset);
+        }
+        var choose=Btn(entry.Picture==null ? "Choose image…" : "Replace image…",()=>ChooseImage(entry),true);
+        choose.ToolTip="PNG, JPEG, BMP, GIF or ICO  ·  Up to 32 MB";
+        row.Children.Add(choose);
+        Panel.Children.Add(row);
+    }
     void Details(Entry e)
     {
         Header(e.Folder ? "Edit folder" : "Edit command",Preview.Level + "    /    Item " + (Items.IndexOf(e)+1),
             ()=> Edit(null));
         Input("Name",e.Name,32,value=>e.Name=value);
         if (!e.Folder) Record("Send shortcut",e.Key,value=>e.Key=value,false);
+        var styles=Profile.Styles.Where(mode=>!e.Folder || mode!="Key only");
+        Choice("Display",new[]{"Default"}.Concat(styles),e.Display,value=>e.Display=value);
+        ImageRow(e);
         Choice(e.Folder ? "Enter folder" : "Run command",new[]{"Default","Click","Hover"},e.Trigger,value=>e.Trigger=value);
         if (e.OnHover(draft))
         {
@@ -325,25 +377,29 @@ partial class Editor : Window
             if (e.Dwell!=0) Range("Item hover delay",50,3000,25,e.Dwell," ms",v=>e.Dwell=v);
         }
         Input("Tooltip description",e.Hint,120,value=>e.Hint=value);
-        Caption("Icon");
+        Caption("Built-in icons");
         var icons = new WrapPanel();
         foreach (var name in Icons.Paths.Keys)
         {
-            var button = Btn(Glyph(name,e.Tint=="" ? draft.Accent : e.Tint,19),()=>{ e.Icon=name; Rebuild(); },name==e.Icon);
+            var button = Btn(Glyph(name,e.Tint=="" ? draft.Accent : e.Tint,19),()=>{
+                e.IconPng=null;
+                e.Icon=name;
+                Rebuild();
+            },e.Picture==null && name==e.Icon);
             button.Padding=new Thickness(7);
             button.Margin=new Thickness(0,0,4,4);
             button.ToolTip=name;
             icons.Children.Add(button);
         }
         Panel.Children.Add(icons);
-        Palette("Icon color",e.Tint,value=>e.Tint=value,true);
+        Palette(e.DisplayMode(draft)=="Key only" ? "Key color" : e.Picture!=null ? "Selection color" : "Icon color",
+            e.Tint,value=>e.Tint=value,true);
         Palette("Item background",e.Background,value=>{
             e.Background=value;
             if (value!="" && e.Opacity==0) e.Opacity=65;
         },true,true);
         if (e.Background != "")
             Range("Background opacity",0,100,5,e.Opacity,"%",v=>{ e.Opacity=v; Preview.InvalidateVisual(); });
-        Choice("Display",new[]{"Default"}.Concat(Profile.Styles),e.Display,value=>e.Display=value);
         var bar = new DockPanel();
         void Move(int step)
         {
