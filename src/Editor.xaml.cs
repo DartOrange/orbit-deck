@@ -20,11 +20,14 @@ partial class Editor : Window
     readonly Stack<Entry> path = new();
     List<Entry> Items => path.Count == 0 ? draft.Items : path.Peek().Children;
     Entry editing;
+    Entry originalEntry;
+    int originalIndex;
     int tab;
     Button recorder;
     Action<Binding> captured;
     bool allowMouse;
     Binding chord;
+    int tappedModifier;
     string originalText;
 
     public Editor(DeckLibrary menus, Action<DeckLibrary> commit, Action<Profile> rehearse)
@@ -137,7 +140,17 @@ partial class Editor : Window
     {
         tab=0;
         editing=entry;
+        originalIndex=Items.IndexOf(entry);
+        originalEntry=entry==null ? null : DeckLibrary.Copy(entry);
         Refresh();
+    }
+    void CancelEdit()
+    {
+        if (recorder!=null) { StopRecording(); return; }
+        if (editing==null) return;
+        Items.Remove(editing);
+        if (originalEntry!=null) Items.Insert(originalIndex,originalEntry);
+        Edit(null);
     }
     void MenuList()
     {
@@ -150,7 +163,7 @@ partial class Editor : Window
                 Width=34, Height=34, Background=Ink(entry.Background=="" ? "#323149" : entry.Background), CornerRadius=new CornerRadius(7),
                 Margin=new Thickness(0,0,11,0) };
             row.Children.Add(tile);
-            var badge = new Border { Child=Text(entry.Caption,13,entry.Folder ? "#80E4D0" : "#CBCBE6"),
+            var badge = new Border { Child=Text(entry.Caption,13,entry.Folder ? "#80E4D0" : entry.Key.Code==0 ? "#FF9BAC" : "#CBCBE6"),
                 Background=Ink("#1A1B2A"), CornerRadius=new CornerRadius(5),
                 Padding=new Thickness(9,3,9,4), VerticalAlignment=VerticalAlignment.Center };
             DockPanel.SetDock(badge,Dock.Right);
@@ -262,6 +275,7 @@ partial class Editor : Window
         Entry entry = folder ? new Entry { Name="New folder", Icon="Folder", Children=new() } : new();
         Items.Add(entry);
         Edit(entry);
+        originalEntry=null;
     }
     void Caption(string name)
     {
@@ -296,29 +310,19 @@ partial class Editor : Window
         Refresh();
         Scroller.ScrollToVerticalOffset(offset);
     }
-    void Palette(string label,string selected,Action<string> set,bool inherit)
-    {
-        Caption(label);
-        var wrap = new WrapPanel();
-        if (inherit) wrap.Children.Add(Btn("Auto",()=>{ set(""); Rebuild(); },selected==""));
-        foreach (string color in Profile.Colors)
-        {
-            var sample = new Ellipse { Width=18, Height=18, Fill=Ink(color) };
-            var button = Btn(sample,()=>{ set(color); Rebuild(); },selected==color);
-            button.Margin=new Thickness(5,0,0,0);
-            button.Padding=new Thickness(6);
-            button.ToolTip=color;
-            if (selected==color) button.BorderBrush=Brushes.White;
-            wrap.Children.Add(button);
-        }
-        Panel.Children.Add(wrap);
-    }
     void Details(Entry e)
     {
         Header(e.Folder ? "Edit folder" : "Edit command",Preview.Level + "    /    Item " + (Items.IndexOf(e)+1),
             ()=> Edit(null));
         Input("Name",e.Name,32,value=>e.Name=value);
         if (!e.Folder) Record("Send shortcut",e.Key,value=>e.Key=value,false);
+        Choice(e.Folder ? "Enter folder" : "Run command",new[]{"Default","Click","Hover"},e.Trigger,value=>e.Trigger=value);
+        if (e.OnHover(draft))
+        {
+            Choice("Hover timing",new[]{"Menu default","Custom"},e.Dwell==0 ? "Menu default" : "Custom",
+                value=>e.Dwell=value=="Custom" ? draft.Dwell : 0);
+            if (e.Dwell!=0) Range("Item hover delay",50,3000,25,e.Dwell," ms",v=>e.Dwell=v);
+        }
         Input("Tooltip description",e.Hint,120,value=>e.Hint=value);
         Caption("Icon");
         var icons = new WrapPanel();
@@ -332,11 +336,13 @@ partial class Editor : Window
         }
         Panel.Children.Add(icons);
         Palette("Icon color",e.Tint,value=>e.Tint=value,true);
-        Palette("Item background",e.Background,value=>e.Background=value,true);
+        Palette("Item background",e.Background,value=>{
+            e.Background=value;
+            if (value!="" && e.Opacity==0) e.Opacity=65;
+        },true,true);
         if (e.Background != "")
-            Range("Color intensity",0,100,5,e.Opacity,"%",v=>{ e.Opacity=v; Preview.InvalidateVisual(); });
+            Range("Background opacity",0,100,5,e.Opacity,"%",v=>{ e.Opacity=v; Preview.InvalidateVisual(); });
         Choice("Display",new[]{"Default"}.Concat(Profile.Styles),e.Display,value=>e.Display=value);
-        Choice(e.Folder ? "Enter folder" : "Run command",new[]{"Default","Click","Hover"},e.Trigger,value=>e.Trigger=value);
         var bar = new DockPanel();
         void Move(int step)
         {
@@ -385,6 +391,13 @@ partial class Editor : Window
     {
         Header("Appearance","Choose a layout and adjust the overlay.");
         Choice("Layout",Profile.Shapes,draft.Shape,v=>draft.Shape=v);
+        if (draft.Shape=="Wheel")
+        {
+            var ring=draft.Wheel;
+            Range("Wheel radius",118,180,2,ring.Radius," px",v=>{ ring.Radius=v; Preview.InvalidateVisual(); });
+            Range("Item size",64,124,2,ring.Size," px",v=>{ ring.Size=v; Preview.InvalidateVisual(); });
+            Range("Gap between items",0,24,1,ring.Gap," px",v=>{ ring.Gap=v; Preview.InvalidateVisual(); });
+        }
         Choice("Item display",Profile.Styles,draft.Display,v=>draft.Display=v);
         Palette("Accent",draft.Accent,v=>draft.Accent=v,false);
         Choice("Pointer",Profile.Cursors,draft.Cursor,v=>draft.Cursor=v);
@@ -403,6 +416,14 @@ partial class Editor : Window
         Choice("Enter folders",Profile.Modes,draft.OpenFolder,v=>draft.OpenFolder=v);
         Choice("Run commands",Profile.Modes,draft.Execute,v=>draft.Execute=v);
         Range("Hover delay",150,1500,50,draft.Dwell," ms",v=>draft.Dwell=v);
+        var delivery=draft.Delivery;
+        Choice("Focus while open",new[]{"Focus overlay","Keep target focused"},delivery.KeepFocus ? "Keep target focused" : "Focus overlay",
+            v=>delivery.KeepFocus=v=="Keep target focused");
+        Choice("Keyboard delivery",new[]{"Scan codes","Virtual keys"},delivery.VirtualKeys ? "Virtual keys" : "Scan codes",
+            v=>delivery.VirtualKeys=v=="Virtual keys");
+        Range("Wait before sending",0,600,20,delivery.Delay," ms",v=>delivery.Delay=v);
+        Range("Modifier lead time",0,150,5,delivery.Lead," ms",v=>delivery.Lead=v);
+        Range("Key hold duration",40,500,10,delivery.Hold," ms",v=>delivery.Hold=v);
         var tip=Text("Esc always closes. Scroll to navigate, left-click to select and right-click to go back.",13,"#B2B5D2");
         tip.TextWrapping=TextWrapping.Wrap;
         tip.Margin=new Thickness(0,12,0,0);
@@ -420,7 +441,7 @@ partial class Editor : Window
             b.Content="Listening…";
             captured=set;
             allowMouse=mouse;
-            UpdateStatus(mouse ? "Press a key, middle or side button. Esc cancels." : "Hold up to 8 keys together, then release. Click away to cancel.");
+            UpdateStatus(mouse ? "Tap a key, middle or side button. Esc cancels." : "Tap Alt alone or hold a chord, then release. Esc cancels.");
         },true);
         b.MinWidth=134;
         b.MaxWidth=260;
@@ -435,6 +456,7 @@ partial class Editor : Window
         recorder.Content=originalText;
         recorder=null;
         chord=null;
+        tappedModifier=0;
         UpdateStatus();
     }
     void Accept(int vk)
@@ -447,14 +469,27 @@ partial class Editor : Window
     }
     void RecordKey(object sender,KeyEventArgs e)
     {
+        if (Native.Virtual(e)==27)
+        {
+            e.Handled=true;
+            if (!e.IsRepeat) CancelEdit();
+            return;
+        }
         if (recorder==null) return;
         e.Handled=true;
         if (e.IsRepeat) return;
-        int vk=Native.Virtual(e);
+        int vk=Binding.Normalize(Native.Virtual(e));
+        if (vk is 16 or 17 or 18)
+        {
+            if (chord==null) tappedModifier=vk;
+            else chord.Mods |= vk==16 ? 4 : vk==17 ? 2 : 1;
+            recorder.Content=chord?.ToString() ?? new Binding(vk).ToString();
+            return;
+        }
+        tappedModifier=0;
         if (allowMouse)
         {
-            if (vk==27) StopRecording();
-            else Accept(vk);
+            Accept(vk);
             return;
         }
         ExtendChord(vk,(int)Keyboard.Modifiers & 7);
@@ -473,8 +508,21 @@ partial class Editor : Window
     }
     void ReleaseKey(object sender,KeyEventArgs e)
     {
-        if (chord==null || !chord.Keys().Contains(Native.Virtual(e))) return;
+        if (recorder==null) return;
         e.Handled=true;
+        int vk=Binding.Normalize(Native.Virtual(e));
+        if (chord==null)
+        {
+            if (vk==tappedModifier && tappedModifier!=0)
+            {
+                var tap=new Binding(vk);
+                StopRecording();
+                captured(tap);
+                Rebuild();
+            }
+            return;
+        }
+        if (!chord.Keys().Contains(vk)) return;
         if (chord.Keys().Any(Native.Down)) return;
         var result=chord;
         StopRecording();

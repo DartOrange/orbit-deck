@@ -17,6 +17,12 @@ sealed class App : Application
     readonly Forms.NotifyIcon tray = new();
     readonly Forms.ToolStripMenuItem pause = new("Pause shortcut");
     readonly MouseProc callback;
+    readonly MouseProc keyboardCallback;
+    readonly Forms.ToolStripMenuItem lastAction = new("No command sent yet") { Enabled=false };
+    IntPtr keyboardHook;
+    bool modifierArmed;
+    volatile bool cancelDelivery;
+    readonly System.Collections.Generic.Dictionary<int,int> heldControls = new();
     readonly HwndSource sink;
     IntPtr hook;
     bool registered, paused, busy, opening;
@@ -48,6 +54,7 @@ sealed class App : Application
         }
         ShutdownMode = ShutdownMode.OnExplicitShutdown;
         callback = MouseInput;
+        keyboardCallback = KeyboardInput;
         sink = new HwndSource(new HwndSourceParameters("OrbitDeck input") { Width=0, Height=0, WindowStyle=0 });
         sink.AddHook(Messages);
         tray.Icon = System.Drawing.Icon.ExtractAssociatedIcon(Forms.Application.ExecutablePath);
@@ -62,6 +69,7 @@ sealed class App : Application
             TrayText();
         };
         tray.ContextMenuStrip.Items.Add(pause);
+        tray.ContextMenuStrip.Items.Add(lastAction);
         tray.ContextMenuStrip.Items.Add(new Forms.ToolStripSeparator());
         tray.ContextMenuStrip.Items.Add("Exit",null,(_,_) => { if (!busy) Shutdown(); });
         tray.DoubleClick += (_,_) => Settings();
@@ -123,15 +131,77 @@ sealed class App : Application
     {
         if (paused) return true;
         if (profile.Open.Mouse) return Hook();
+        if (profile.Open.Modifier) return WatchKeyboard();
         if (!registered) registered = RegisterHotKey(sink.Handle,1,profile.Open.Mods | 0x4000,profile.Open.Code);
         return registered;
     }
     void Disarm()
     {
+        StopWatchingKeyboard();
         Unhook();
         releaseOpener = 0;
         if (registered) UnregisterHotKey(sink.Handle,1);
         registered = false;
+    }
+    bool WatchKeyboard()
+    {
+        if (keyboardHook==IntPtr.Zero) keyboardHook=SetWindowsHookEx(13,keyboardCallback,GetModuleHandle(null),0);
+        return keyboardHook!=IntPtr.Zero;
+    }
+    void StopWatchingKeyboard()
+    {
+        modifierArmed=false;
+        heldControls.Clear();
+        if (keyboardHook!=IntPtr.Zero) UnhookWindowsHookEx(keyboardHook);
+        keyboardHook=IntPtr.Zero;
+    }
+    // Limited to bare modifier activation, non-activating navigation and pending cancellation.
+    IntPtr KeyboardInput(int code,IntPtr message,IntPtr data)
+    {
+        if (code>=0)
+        {
+            int vk=Binding.Normalize(Marshal.ReadInt32(data));
+            bool down=message.ToInt32() is 0x100 or 0x104;
+            if (busy && vk==27 && down) { cancelDelivery=true; return new IntPtr(1); }
+            var active=overlay;
+            if (active!=null && active.Capturing && active.KeepFocus)
+            {
+                int mods=Modifiers;
+                if (down && (vk==27 || Array.Exists(profile.Controls(),b=>!b.Mouse && b.Matches(vk,mods))))
+                {
+                    heldControls[vk]=mods;
+                    if (vk==27) Dispatcher.BeginInvoke(new Action(()=>active.TargetKey(27,0)));
+                    return new IntPtr(1);
+                }
+                if (heldControls.TryGetValue(vk,out var saved))
+                {
+                    if (!down)
+                    {
+                        heldControls.Remove(vk);
+                        Dispatcher.BeginInvoke(new Action(()=>active.TargetKey(vk,saved)));
+                    }
+                    return new IntPtr(1);
+                }
+            }
+            else if (!busy && profile.Open.Modifier && editor==null && (Marshal.ReadInt32(data,8)&0x10)==0)
+            {
+                if (vk!=profile.Open.Code) modifierArmed=false;
+                else if (down)
+                {
+                    if (!Down(vk)) modifierArmed=Modifiers==0;
+                }
+                else if (modifierArmed)
+                {
+                    modifierArmed=false;
+                    var current=overlay;
+                    Dispatcher.BeginInvoke(new Action(()=>{
+                        if (current!=null) current.Finish(null,true);
+                        else if (overlay==null && !paused) ShowDeck(profile,false);
+                    }));
+                }
+            }
+        }
+        return CallNextHookEx(keyboardHook,code,message,data);
     }
     void Settings()
     {
@@ -216,8 +286,15 @@ sealed class App : Application
         if (busy || overlay != null || (!test && editor != null)) return;
         var target = GetForegroundWindow();
         if (target == IntPtr.Zero || !Hook()) { Notify("Unable to capture input."); return; }
+        if (!test && p.Delivery.KeepFocus && !WatchKeyboard())
+        {
+            if (!p.Open.Mouse) Unhook();
+            Notify("Unable to capture menu controls.");
+            return;
+        }
         overlay = new Overlay(p,test,async (item,restore) => {
             busy = true;
+            heldControls.Clear();
             overlay = null;
             if (test || !profile.Open.Mouse) Unhook();
             try
@@ -228,14 +305,23 @@ sealed class App : Application
                     editor?.Rehearsed(item);
                     return;
                 }
-                if (!restore) { Notify("Overlay lost focus. Nothing sent."); return; }
-                if (GetForegroundWindow() != target) SetForegroundWindow(target);
+                if (!restore) { Notify(lastAction.Text="Overlay lost focus. Nothing sent."); return; }
                 if (item == null) return;
-                await System.Threading.Tasks.Task.Delay(70);
-                if (!await SendChord(target,item.Key))
-                    Notify("Shortcut not sent. Check focus, held keys and application privileges.");
+                cancelDelivery=false;
+                if (!WatchKeyboard())
+                {
+                    Notify(lastAction.Text="Cannot monitor Escape. Nothing sent.");
+                    return;
+                }
+                var error=await SendChord(target,item.Key,p.Delivery,()=>cancelDelivery);
+                lastAction.Text=error ?? ("Sent to Windows: "+item.Caption);
+                if (error!=null && error!="Cancelled.") Notify(error);
             }
-            finally { busy = false; }
+            finally
+            {
+                if (!profile.Open.Modifier) StopWatchingKeyboard();
+                busy = false;
+            }
         });
         overlay.DeckName = test ? editor.DeckName : library.Current.Name;
         overlay.Present(target);

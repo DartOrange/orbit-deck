@@ -13,7 +13,7 @@ public static class Probe {
  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
  [DllImport("user32.dll")] public static extern int GetWindowThreadProcessId(IntPtr w,out int id);
  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr w,System.Text.StringBuilder s,int n);
- [DllImport("user32.dll")] public static extern IntPtr FindWindow(string cls, string title);
+ [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(IntPtr cls, string title);
  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hwnd, out System.Drawing.Rectangle rect);
  [DllImport("user32.dll")] public static extern void keybd_event(byte key, byte scan, int flags, int info);
  [DllImport("user32.dll")] public static extern void mouse_event(int flags, int x,int y,int data,int info);
@@ -105,8 +105,8 @@ $peer.StartPosition='Manual'
 $peer.Bounds=[System.Windows.Forms.Screen]::PrimaryScreen.Bounds
 $peer.BackColor=[Drawing.Color]::FromArgb(36,48,69)
 $keys=New-Object 'Collections.Generic.List[string]'
-$peer.Add_KeyDown({ if ($_.KeyValue -in 77,17,71,119,16,73,49,74,72) { $keys.Add("+"+$_.KeyValue) } })
-$peer.Add_KeyUp({ if ($_.KeyValue -in 77,17,71,16,73,49,74,72) { $keys.Add("-"+$_.KeyValue) } })
+$peer.Add_KeyDown({ if ($_.KeyValue -in 77,17,71,119,16,73,49,74,72,18,27) { $keys.Add("+"+$_.KeyValue) } })
+$peer.Add_KeyUp({ if ($_.KeyValue -in 77,17,71,16,73,49,74,72,18) { $keys.Add("-"+$_.KeyValue) } })
 $peer.Add_MouseDown({ $script:clicks++ })
 $peer.Add_MouseMove({ if ($_.X -ne $cx -or $_.Y -ne $cy) { $script:moves++ } })
 $cx=[int]($peer.Width/2)
@@ -229,6 +229,31 @@ try {
     Assert-Focus $peer.Handle
     if ($clicks -or "$keys" -ne '+77 -77') {throw 'Middle opener or dwell failed'}
     Write-Output 'Middle opener and dwell passed'
+    Stop-Deck
+    $library.Current.Menu.Open=[OrbitDeck.Binding]::new(5)
+    $library.Current.Menu.Delivery.KeepFocus=$true
+    $library.Current.Menu.Delivery.VirtualKeys=$true
+    $library.Current.Menu.Items[0].Key=[OrbitDeck.Binding]::new(49,1)
+    $library.Current.Menu.Items[0].Dwell=125
+    $library.Save($deck)
+    Start-Deck
+    $keys.Clear()
+    foreach ($cancel in $true,$false) {
+        Assert-Focus $peer.Handle
+        [Probe]::mouse_event(128,0,0,1,0)
+        Pump-Events 60
+        [Probe]::mouse_event(256,0,0,1,0)
+        Pump-Events 360
+        Assert-Focus $peer.Handle
+        if ([Probe]::FindWindow([IntPtr]::Zero,'OrbitDeck overlay') -eq [IntPtr]::Zero) {throw 'Expected non-activating overlay'}
+        if ($cancel) {Send-TestKey 27}
+        else { [Probe]::mouse_event(1,0,-160,0,0) }
+        Pump-Events 700
+        Assert-Focus $peer.Handle
+        if ($cancel -and $keys.Count) {throw 'Escape leaked to receiver'}
+    }
+    Write-Output "Keep focus / Mouse 4 / Alt+1: $keys"
+    if ($clicks -or "$keys" -ne '+18 +49 -49 -18') {throw 'Non-activating delivery failed'}
 } finally {
     Stop-Deck
     if (Test-Path "$deck.error") {Get-Content "$deck.error"}

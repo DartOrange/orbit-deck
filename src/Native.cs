@@ -47,10 +47,10 @@ static class Native
     public static int Modifiers => (Down(18) ? 1 : 0) | (Down(17) ? 2 : 0) | (Down(16) ? 4 : 0);
     public static int Virtual(KeyEventArgs e) => KeyInterop.VirtualKeyFromKey(e.Key == Key.System ? e.SystemKey : e.Key);
 
-    static Input Stroke(int vk, bool up)
+    static Input Stroke(int vk, bool up, bool virtualKeys)
     {
         uint scan = MapVirtualKey((uint)vk, 4);
-        bool physical = scan != 0 && vk != 19;
+        bool physical = !virtualKeys && scan != 0 && vk != 19;
         return new Input { Type = 1, Data = new Payload {
             Vk = physical ? (ushort)0 : (ushort)vk, Scan = (ushort)(scan & 255),
             Flags = (physical ? 8u : 0u) | (up ? 2u : 0u) | ((scan >> 8) == 0xE0 ? 1u : 0u)
@@ -67,23 +67,53 @@ static class Native
         return keys;
     }
 
-    public static async Task<bool> SendChord(IntPtr target, Binding key)
+    public static async Task<string> SendChord(IntPtr target, Binding key, DeliverySettings settings, Func<bool> cancelled)
     {
+        if (key.Code==0 || key.Keys().Contains(27)) return "No shortcut assigned. Edit this command first.";
+        if (target==IntPtr.Zero) return "Not sent: original window unavailable.";
         // Wait for the user's modifiers to lift; never release a physically held modifier.
         bool Held() => Modifiers != 0 || key.Keys().Any(Down) || Down(91) || Down(92);
-        for (int i = 0; i < 35 && Held(); i++)
-            await Task.Delay(20);
-        if (Held() || GetForegroundWindow() != target) return false;
-        return await Play(key, (keys,up) => (int)SendInput((uint)keys.Length,
-            Array.ConvertAll(keys,k => Stroke(k,up)),Marshal.SizeOf<Input>()));
+        // Foreground handoff between two GUI threads can briefly have no owner.
+        for (int i=0; i<25 && GetForegroundWindow()==IntPtr.Zero; i++)
+        {
+            if (cancelled() || Down(27)) return "Cancelled.";
+            await Task.Delay(10);
+        }
+        var elapsed=System.Diagnostics.Stopwatch.StartNew();
+        while (true)
+        {
+            if (cancelled() || Down(27)) return "Cancelled.";
+            if (GetForegroundWindow()!=target) return "Not sent: original window lost focus.";
+            if (elapsed.ElapsedMilliseconds>=settings.Delay && !Held()) break;
+            if (elapsed.ElapsedMilliseconds>=settings.Delay+900) return "Not sent: release the held keys.";
+            await Task.Delay(10);
+        }
+        bool sent = await Play(key, (keys,up) => {
+            if (!up && (cancelled() || Down(27) || GetForegroundWindow()!=target)) return 0;
+            return (int)SendInput((uint)keys.Length,Array.ConvertAll(keys,k => Stroke(k,up,settings.VirtualKeys)),Marshal.SizeOf<Input>());
+        },settings.Hold,settings.Lead);
+        if (!sent && cancelled()) return "Cancelled.";
+        return sent ? null : "Input incomplete. Check window focus and application privileges.";
     }
 
-    internal static async Task<bool> Play(Binding key, Func<int[],bool,int> send)
+    internal static async Task<bool> Play(Binding key, Func<int[],bool,int> send,int hold,int lead)
     {
         var keys = PressOrder(key).ToArray();
-        int pressed = send(keys,false);
+        int prefix=lead>0 ? keys.Length-key.Extra.Count-1 : 0;
+        int pressed=0;
         int released = 0;
-        try { if (pressed == keys.Length) await Task.Delay(60).ConfigureAwait(false); }
+        try
+        {
+            // Let a polling application see the modifiers for a frame before the main keys.
+            if (prefix>0)
+            {
+                pressed=send(keys.Take(prefix).ToArray(),false);
+                if (pressed!=prefix) return false;
+                await Task.Delay(lead).ConfigureAwait(false);
+            }
+            pressed+=send(keys.Skip(prefix).ToArray(),false);
+            if (pressed==keys.Length) await Task.Delay(hold).ConfigureAwait(false);
+        }
         finally
         {
             if (pressed > 0)

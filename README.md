@@ -25,11 +25,23 @@ In **Menus**, use **New** for a blank menu or **Duplicate** to start from an ind
 | Wheel / Left / Right | Move selection |
 | Escape | Cancel the whole menu |
 
-Controls accept a single key with optional Ctrl, Alt or Shift, or the middle / side mouse buttons. Left and right click, scrolling and Escape stay available. Hover applies only to deliberate pointer navigation; keyboard and wheel selections wait for confirmation. Individual items can override display and activation defaults.
+Controls accept a single key with optional Ctrl, Alt or Shift, or the middle / side mouse buttons. To bind Alt alone, press and release it without another key. A bare modifier opener triggers on release; use a distinct key if another application uses Alt for menus. Escape is never recorded. It cancels recording, discards an open item edit or closes the overlay. Older Escape commands become **Not set** without deleting the item. Assign a new shortcut before using them.
+
+### Tuning individual items
+
+- Open a command or use **⋯** beside a folder. Choose **Click** or **Hover** independently of the menu defaults. With hover enabled choose **Custom** for a local 50–3000 ms delay. Keyboard and wheel navigation wait for confirmation.
+- In **Appearance**, adjust **Wheel radius** (distance to the middle of a sector), **Item size** (radial thickness) and **Gap between items**. The center and gaps do not select commands. **Overlay size** scales the whole layout.
+- Item fills start transparent. Select **Transparent** or set background opacity to 0% to see through the item. The outline indicates selection. Use **Hue…** for hue, saturation and brightness, then **Use & save color**. Custom swatches are shared between menus; right-click a swatch to remove it without changing existing items.
+
+### If a shortcut does not work
+
+1. **Test overlay** deliberately sends nothing. Save and close settings, focus the target, then open the menu with its normal shortcut.
+2. Check the last action in the tray menu. **Sent to Windows** means the OS accepted the events, not that the application used them. A lost target or a held key cancels delivery. Escape can cancel pending delivery before the main keys go down.
+3. In **Controls**, try **Keep target focused** if the application pauses or ignores input after a focus change. It leaves the target active, so unrelated keys and device input can still reach it. Use **Focus overlay** for stronger isolation. If a command is still missed, try **Virtual keys** instead of **Scan codes**. Adjust the wait, modifier lead time and hold duration to suit the application. These settings are per menu.
 
 ## Compatibility and local data
 
-Use windowed or borderless fullscreen. The overlay takes foreground focus and uses a temporary low-level mouse filter for movement, clicks and scrolling, drawing its own pointer. With a mouse opener the filter also listens for that button while idle. Keyboard activation uses a registered Windows hotkey. Focus loss cancels selection. The app checks the original foreground window before sending keyboard input and releases keys in reverse order.
+Use windowed or borderless fullscreen. By default the overlay takes foreground focus and uses a temporary low-level mouse filter for movement, clicks and scrolling, drawing its own pointer. With a mouse opener the filter also listens for that button while idle. Ordinary keyboard activation uses a registered Windows hotkey. A keyboard filter handles bare modifier activation, navigation in keep-focus mode and pending cancellation. The app checks the original foreground window before sending keyboard input and releases keys in reverse order.
 
 This is not exclusive device isolation. Exclusive fullscreen, background raw input, games that minimize on focus loss, elevated windows, competing hotkeys and protected input may prevent the overlay from working or allow a game to receive input. No injection into game processes, driver or anti-cheat bypass. Check the game's rules before using shortcuts. Test in a safe area before relying on a binding.
 

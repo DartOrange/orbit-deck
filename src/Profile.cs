@@ -14,12 +14,17 @@ public class Binding
     public List<int> Extra { get; set; } = new();
     public IEnumerable<int> Keys() => new[] {Code}.Concat(Extra);
     public bool Mouse => Code is 4 or 5 or 6;
+    public bool Modifier => Code is 16 or 17 or 18;
+    public static int Normalize(int vk) => vk switch {
+        160 or 161 => 16, 162 or 163 => 17, 164 or 165 => 18, _ => vk
+    };
     public Binding() { }
     public Binding(int code, int mods = 0) { Code = code; Mods = mods; }
     public bool Matches(int code, int mods) => Code == code && Mods == mods;
     public override string ToString()
     {
         var name = Code switch {
+            0 => "Not set", 16 => "Shift", 17 => "Ctrl", 18 => "Alt",
             4 => "Middle", 5 => "Mouse 4", 6 => "Mouse 5", 13 => "Enter", 27 => "Esc",
             33 => "PgUp", 34 => "PgDn", 8 => "Backspace", 32 => "Space",
             >= 48 and <= 57 => ((char)Code).ToString(),
@@ -29,9 +34,9 @@ public class Binding
             + ((Mods & 1) != 0 ? "Alt+" : "") + name
             + string.Concat(Extra.Select(vk => "+" + new Binding(vk)));
     }
-    public bool Valid(bool allowMouse) => Mods >= 0 && Mods <= 7 && (Mouse ? allowMouse :
+    public bool Valid(bool allowMouse) => Mods >= 0 && Mods <= 7 && (Mouse ? allowMouse : Modifier ? Mods == 0 && Extra?.Count == 0 :
         Code >= 8 && Code < 255 && KeyInterop.KeyFromVirtualKey(Code) != Key.None &&
-        Code is not (16 or 17 or 18 or 91 or 92 or >= 160 and <= 165));
+        Code is not (27 or 91 or 92 or >= 160 and <= 165));
 }
 
 public class Entry
@@ -44,14 +49,40 @@ public class Entry
     public int Opacity { get; set; } = 65;
     public string Display { get; set; } = "Default";
     public string Trigger { get; set; } = "Default";
-    public Binding Key { get; set; } = new Binding(65);
+    public int Dwell { get; set; }
+    public Binding Key { get; set; } = new();
     public List<Entry> Children { get; set; }
     public bool Folder => Children != null;
     public string Caption => Folder ? Children.Count + " items" : Key.ToString();
+    public bool OnHover(Profile p) => (Trigger == "Default" ? Folder ? p.OpenFolder : p.Execute : Trigger) == "Hover";
+    public int Delay(Profile p) => Dwell == 0 ? p.Dwell : Dwell;
+}
+
+public class WheelSettings
+{
+    public int Radius { get; set; } = 160;
+    public int Size { get; set; } = 124;
+    public int Gap { get; set; } = 6;
+    public double Inner => Radius - Size/2.0;
+    public double Outer => Radius + Size/2.0;
+}
+
+public class DeliverySettings
+{
+    public bool KeepFocus { get; set; }
+    public bool VirtualKeys { get; set; }
+    public int Delay { get; set; } = 140;
+    public int Hold { get; set; } = 100;
+    public int Lead { get; set; } = 35;
 }
 
 public class Profile
 {
+    WheelSettings wheel;
+    DeliverySettings delivery;
+    public WheelSettings Wheel { get => wheel ??= new(); set => wheel=value; }
+    public DeliverySettings Delivery { get => delivery ??= new(); set => delivery=value; }
+    public static bool IsColor(string color) => color?.Length==7 && color[0]=='#' && color.Skip(1).All(Uri.IsHexDigit);
     public const int Capacity = 12;
     public static readonly string[] Colors = { "#AD98FF", "#55E2C1", "#6BB9FF", "#FFBA72", "#FF82AC", "#D3EA72", "#E52845", "#FFFFFF" };
     public static readonly string[] Styles = { "Icon + key", "Icon only", "Icon + name", "Name + key" };
@@ -89,8 +120,7 @@ public class Profile
                     Item("Voice", "Mic", 86, "Toggle team voice")
                 } },
             Item("Abilities", "Bolt", 75, "Browse learned abilities"),
-            new Entry { Name="Heal", Icon="Heart", Key=new Binding(49), Hint="Use a healing item",
-                Tint="#FFFFFF", Background="#E52845" },
+            Item("Heal", "Heart", 49, "Use a healing item"),
             Item("Journal", "Book", 74, "Read the quest log"),
             Item("Loadout", "Shield", 76, "Switch equipment sets", 4),
             Item("Mount", "Horse", 72, "Call your mount")
@@ -100,7 +130,10 @@ public class Profile
     public void Validate()
     {
         void Require(bool ok, string message) { if (!ok) throw new InvalidDataException(message); }
-        Require(Shapes.Contains(Shape) && Cursors.Contains(Cursor) && Colors.Contains(Accent)
+        Require(Wheel.Radius is >= 118 and <= 180 && Wheel.Size is >= 64 and <= 124 && Wheel.Gap is >= 0 and <= 24
+            && Delivery.Delay is >= 0 and <= 600 && Delivery.Hold is >= 40 and <= 500
+            && Delivery.Lead is >= 0 and <= 150, "Invalid wheel or delivery settings.");
+        Require(Shapes.Contains(Shape) && Cursors.Contains(Cursor) && IsColor(Accent)
             && Styles.Contains(Display) && Modes.Contains(OpenFolder) && Modes.Contains(Execute)
             && Scale >= 60 && Scale <= 160 && Shade >= 0 && Shade <= 90 && Dwell >= 150 && Dwell <= 1500,
             "Invalid appearance or timing.");
@@ -116,12 +149,15 @@ public class Profile
             {
                 Require(e != null && !string.IsNullOrWhiteSpace(e.Name) && e.Name.Length <= 32 &&
                     e.Hint != null && e.Hint.Length <= 120, "Enter a name for every item.");
-                Require(Icons.Paths.ContainsKey(e.Icon) && (e.Tint == "" || Colors.Contains(e.Tint))
-                    && (e.Background == "" || Colors.Contains(e.Background)) && e.Opacity >= 0 && e.Opacity <= 100
+                Require(Icons.Paths.ContainsKey(e.Icon) && (e.Tint == "" || IsColor(e.Tint))
+                    && (e.Background == "" || IsColor(e.Background)) && e.Opacity >= 0 && e.Opacity <= 100
+                    && (e.Dwell == 0 || e.Dwell is >= 50 and <= 3000)
                     && (e.Display == "Default" || Styles.Contains(e.Display))
                     && (e.Trigger == "Default" || Modes.Contains(e.Trigger)), "Invalid item style.");
                 if (e.Folder) Check(e.Children, depth + 1);
+                else if (e.Key?.Code == 0) Require(e.Key.Extra?.Count==0 && e.Key.Mods==0,"Invalid empty shortcut.");
                 else Require(e.Key != null && e.Key.Valid(false) && e.Key.Extra != null &&
+                    e.Key.Extra.All(vk => !new Binding(vk).Modifier) &&
                     e.Key.Extra.Count <= 7 && e.Key.Keys().Distinct().Count() == e.Key.Extra.Count + 1 &&
                     e.Key.Keys().All(vk => new Binding(vk).Valid(false) && !Open.Matches(vk,e.Key.Mods)),
                     "Set a keyboard shortcut different from the opener for " + e.Name + ".");
@@ -141,6 +177,8 @@ public class NamedMenu
 
 public class DeckLibrary
 {
+    List<string> palette;
+    public List<string> Palette { get => palette ??= new(); set => palette=value; }
     public int Active { get; set; }
     public List<NamedMenu> Decks { get; set; } = new() { new NamedMenu() };
     public NamedMenu Current => Decks[Active];
@@ -155,6 +193,7 @@ public class DeckLibrary
     public void Validate()
     {
         if (Decks == null || Active < 0 || Active >= Decks.Count) throw new InvalidDataException("Choose an active menu.");
+        if (!Palette.All(Profile.IsColor)) throw new InvalidDataException("Invalid palette.");
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var deck in Decks)
         {
@@ -177,6 +216,14 @@ public class DeckLibrary
             library = new DeckLibrary();
             library.Current.Menu = profile;
         }
+        // Older builds allowed Escape as an output. Keep the item, never guess a replacement.
+        void ReserveEscape(List<Entry> items)
+        {
+            foreach (var item in items)
+                if (item.Folder) ReserveEscape(item.Children);
+                else if (item.Key.Keys().Contains(27)) item.Key=new Binding();
+        }
+        foreach (var menu in library.Decks) ReserveEscape(menu.Menu.Items);
         library.Validate();
         return library;
     }

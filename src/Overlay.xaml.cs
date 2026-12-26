@@ -22,9 +22,11 @@ partial class Overlay : Window
     System.Drawing.Point original, anchor;
     Point position;
     bool ready, closed, moved, keyboard;
-    int pendingKey;
-    IntPtr handle;
+    int pendingKey, modifierTap, dwell;
+    IntPtr handle, originalWindow;
     public bool Capturing => ready && !closed;
+    public bool KeepFocus => !rehearsal && profile.Delivery.KeepFocus;
+    bool OwnsFocus => GetForegroundWindow()==(KeepFocus ? originalWindow : handle);
     public string DeckName { get; set; } = "Default";
     public Overlay(Profile p, bool test, Action<Entry,bool> done)
     {
@@ -44,24 +46,31 @@ partial class Overlay : Window
         PreviewKeyDown += KeyPressed;
         PreviewKeyUp += (_,e) => {
             e.Handled = true;
-            if (pendingKey == Virtual(e)) { pendingKey = 0; Pick(); }
+            int vk=Binding.Normalize(Virtual(e));
+            if (modifierTap!=0 && modifierTap==vk) { modifierTap=0; Navigate(vk,0); }
+            if (pendingKey!=0 && pendingKey == vk) { pendingKey = 0; Pick(); }
         };
         timer.Tick += (_,_) => Tick();
     }
 
     public void Present(IntPtr target)
     {
+        originalWindow=target;
         var bounds = Screen.FromHandle(target).Bounds;
         GetCursorPos(out original);
         anchor = new System.Drawing.Point(bounds.Left+bounds.Width/2, bounds.Top+bounds.Height/2);
+        ShowActivated = !KeepFocus;
         Opacity = 0;
         Show();
         handle = new WindowInteropHelper(this).Handle;
-        SetWindowPos(handle,new IntPtr(-1),bounds.Left,bounds.Top,bounds.Width,bounds.Height,0x40);
-        Activate();
-        SetForegroundWindow(handle);
+        SetWindowPos(handle,new IntPtr(-1),bounds.Left,bounds.Top,bounds.Width,bounds.Height,KeepFocus ? 0x50u : 0x40u);
+        if (!KeepFocus)
+        {
+            Activate();
+            SetForegroundWindow(handle);
+        }
         UpdateLayout();
-        if (GetForegroundWindow() != handle)
+        if (!OwnsFocus)
         {
             Finish(null,false);
             return;
@@ -70,7 +79,7 @@ partial class Overlay : Window
         Box.Height = 660 * scale;
         Box.Width = 560 * scale;
         UpdateLayout();
-        SetCursorPos(anchor.X,anchor.Y);
+        if (!KeepFocus) SetCursorPos(anchor.X,anchor.Y);
         GetCursorPos(out anchor);
         Level();
         ready = true;
@@ -108,8 +117,9 @@ partial class Overlay : Window
         position.Y = Math.Max(0, Math.Min(500,position.Y+(y-anchor.Y)/ratio));
         var center = new Point(250,250);
         var vector = position-center;
-        if (profile.Shape == "Wheel" && vector.Length > 210)
-            position = center + vector * (210/vector.Length);
+        double edge=profile.Wheel.Outer-5;
+        if (profile.Shape == "Wheel" && vector.Length > edge)
+            position = center + vector * (edge/vector.Length);
         moved = true;
     }
     void ProcessMotion()
@@ -126,10 +136,10 @@ partial class Overlay : Window
     void Tick()
     {
         if (!Capturing) return;
-        if (GetForegroundWindow() != handle) { Finish(null,false); return; }
+        if (!OwnsFocus) { Finish(null,false); return; }
         ProcessMotion();
         if (!hover.IsRunning) return;
-        Face.Progress = Math.Min(1,hover.Elapsed.TotalMilliseconds/profile.Dwell);
+        Face.Progress = Math.Min(1,hover.Elapsed.TotalMilliseconds/dwell);
         Face.InvalidateVisual();
         if (Face.Progress >= 1) Pick();
     }
@@ -145,10 +155,10 @@ partial class Overlay : Window
             return;
         }
         var entry = Face.Items[i];
-        string mode = entry.Trigger != "Default" ? entry.Trigger : entry.Folder ? profile.OpenFolder : profile.Execute;
+        dwell=entry.Delay(profile);
         Hint.Text = entry.Name + "   ·   " + entry.Caption +
             (profile.Descriptions && entry.Hint.Length > 0 ? "   —   " + entry.Hint : "");
-        if (pointer && mode == "Hover") hover.Start();
+        if (pointer && entry.OnHover(profile) && (entry.Folder || entry.Key.Code!=0)) hover.Start();
     }
     public void Step(int direction)
     {
@@ -177,7 +187,9 @@ partial class Overlay : Window
     void KeyPressed(object sender, KeyEventArgs e)
     {
         e.Handled = true;
-        int code = Virtual(e);
+        int code = Binding.Normalize(Virtual(e));
+        modifierTap = code is 16 or 17 or 18 ? code : 0;
+        if (modifierTap!=0) return;
         if (code == 27) Finish(null,true);
         else if (!e.IsRepeat || profile.Next.Code == code || profile.Previous.Code == code)
             Navigate(code,(int)Keyboard.Modifiers & 7);
@@ -193,9 +205,17 @@ partial class Overlay : Window
             else pendingKey = code;
         }
     }
+    public void TargetKey(int vk,int mods)
+    {
+        if (!Capturing || !OwnsFocus) return;
+        if (vk==27 || profile.Open.Matches(vk,mods)) Finish(null,true);
+        else if (profile.Choose.Matches(vk,mods)) Pick();
+        else Navigate(vk,mods);
+    }
     public void MouseReleased(int code,int mods)
     {
         if (!Capturing) return;
+        modifierTap=0;
         if (code == 1) Pick();
         else if (code == 2) Back();
         else if (profile.Open.Matches(code,mods)) Finish(null,true);
@@ -206,8 +226,13 @@ partial class Overlay : Window
         if (closed) return;
         closed = true;
         timer.Stop();
-        bool owned = ready && GetForegroundWindow() == handle;
-        if (owned) SetCursorPos(original.X,original.Y);
+        bool owned = ready && OwnsFocus;
+        if (owned && !KeepFocus)
+        {
+            SetCursorPos(original.X,original.Y);
+            // Request activation while we still own foreground rights, not after Hide.
+            if (restore && originalWindow!=IntPtr.Zero) SetForegroundWindow(originalWindow);
+        }
         Hide();
         Close();
         finished(entry,restore && owned);

@@ -37,7 +37,7 @@ public static class ChordProbe {
             return count;
         };
         var method = app.GetType("OrbitDeck.Native").GetMethod("Play",BindingFlags.Static|BindingFlags.NonPublic);
-        var ok = ((Task<bool>)method.Invoke(null,new object[]{chord,sink})).GetAwaiter().GetResult();
+        var ok = ((Task<bool>)method.Invoke(null,new object[]{chord,sink,60,35})).GetAwaiter().GetResult();
         return ok + ":" + string.Join(",",events);
     }
 }
@@ -46,6 +46,22 @@ if ([ChordProbe]::Play($assembly,$profile.Items[1].Key,3) -ne 'True:16,73,49,-49
 if ([ChordProbe]::Play($assembly,$profile.Items[3].Key,3) -ne 'True:74,71,72,-72,-71,-74') {throw 'J+G+H release'}
 if ([ChordProbe]::Play($assembly,$profile.Items[3].Key,2) -ne 'False:74,71,-71,-74') {throw 'Partial release'}
 Write-Output 'Both chords held and released in reverse order; partial-send cleanup passed (local sink)'
+if ([OrbitDeck.Binding]::new(27).Valid($false) -or [OrbitDeck.Binding]::new(27).Valid($true)) {throw 'Escape is bindable'}
+$alt=[OrbitDeck.Binding]::new(18)
+if (!$alt.Valid($false) -or !$alt.Valid($true) -or $alt.ToString() -ne 'Alt' -or
+    [ChordProbe]::Play($assembly,$alt,1) -ne 'True:18,-18') {throw 'Bare Alt failed'}
+if ([ChordProbe]::Play($assembly,[OrbitDeck.Binding]::new(49,1),2) -ne 'True:18,49,-49,-18') {throw 'Alt+1 failed'}
+$legacy=[OrbitDeck.DeckLibrary]::new()
+$legacy.Current.Menu.Items[0].Key.Code=27
+$temporary=Join-Path $Output ("legacy-"+[guid]::NewGuid()+".json")
+try {
+    $stream=[IO.File]::Create($temporary)
+    try { [Runtime.Serialization.Json.DataContractJsonSerializer]::new([OrbitDeck.DeckLibrary]).WriteObject($stream,$legacy) }
+    finally { $stream.Dispose() }
+    $fixed=[OrbitDeck.DeckLibrary]::Load($temporary)
+    if ($fixed.Current.Menu.Items[0].Key.Code -ne 0 -or $fixed.Current.Menu.Items[1].Key.Code -ne 73) {throw 'Unsafe Escape migration'}
+} finally { if (Test-Path $temporary) {[IO.File]::Delete($temporary)} }
+Write-Output 'Bare Alt, Alt+1, Escape reservation and safe legacy loading passed'
 function Save-Layout($element,$width,$height,$name) {
     $element.Measure([Windows.Size]::new($width,$height))
     $element.Arrange([Windows.Rect]::new(0,0,$width,$height))
@@ -76,6 +92,26 @@ foreach ($shape in 'Wheel','Grid','Stack') {
     Write-Output "$shape all $($hits.Count) reachable"
 }
 $profile.Shape='Wheel'
+$ring=$profile.Wheel
+$ring.Radius=140
+$ring.Size=84
+$ring.Gap=20
+$face.Selected=-1
+$face.InvalidateVisual()
+Save-Layout $face 500 500 'custom-ring'
+if ($face.Hit([Windows.Point]::new(250,110)) -ne 0 -or
+    $face.Hit([Windows.Point]::new(250,180)) -ne -1 -or
+    $face.Hit([Windows.Point]::new(250,40)) -ne -1 -or
+    $face.Hit([Windows.Point]::new(304,121)) -ne -1) {throw 'Wheel ignores the gap or radius'}
+function Read-Alpha([string]$name,$x,$y) {
+    $bitmap=[Windows.Media.Imaging.BitmapFrame]::Create([uri](Join-Path $Output "$name.png"))
+    $pixel=[byte[]]::new(4)
+    $bitmap.CopyPixels([Windows.Int32Rect]::new($x,$y,1,1),$pixel,4,0)
+    return $pixel[3]
+}
+if ((Read-Alpha 'custom-ring' 282 110) -ne 0 -or (Read-Alpha 'custom-ring' 282 390) -lt 120) {throw 'Incorrect sector alpha'}
+$profile.Wheel=[OrbitDeck.WheelSettings]::new()
+Write-Output 'Sector opacity, radius, size and non-selectable gaps passed'
 $library=[OrbitDeck.DeckLibrary]::new()
 $library.Current.Menu=$profile
 $editor=[Activator]::CreateInstance($assembly.GetType('OrbitDeck.Editor'),@($library,$null,$null))
@@ -86,6 +122,14 @@ function Show-Page($name) {
 Show-Page 'menu'
 $editor.GetType().GetMethod('Edit',$flags).Invoke($editor,@($profile.Items[4]))
 Show-Page 'entry'
+$picker=[Windows.Controls.StackPanel]::new()
+$picker.Background=[Windows.Media.Brushes]::MidnightBlue
+$editor.GetType().GetMethod('BuildPicker',$flags).Invoke($editor,@($picker,'#FF8000',[Action[string]]{param($s) $script:picked=$s}))
+Save-Layout $picker 400 150 'hue'
+$picker.Children[0].Children[2].Children[1].Value=120
+$picker.Children[3].Children[0].RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))
+if ($script:picked -ne '#00FF00' -or !$library.Palette.Contains('#00FF00')) {throw 'Hue picker failed'}
+Write-Output 'Hue selection and custom swatch passed'
 $editor.GetType().GetField('recorder',$flags).SetValue($editor,[Windows.Controls.Button]::new())
 $extend=$editor.GetType().GetMethod('ExtendChord',$flags)
 foreach ($vk in 74,71,71,72) { [void]$extend.Invoke($editor,@($vk,0)) }
@@ -94,6 +138,13 @@ $editor.GetType().GetField('chord',$flags).SetValue($editor,$null)
 foreach ($vk in 73,49) { [void]$extend.Invoke($editor,@($vk,4)) }
 if ($editor.GetType().GetField('chord',$flags).GetValue($editor).ToString() -ne 'Shift+I+1') {throw 'Modifier recording failed'}
 Write-Output 'Editor chord assembly and repeated-key filtering passed'
+$editor.GetType().GetMethod('CancelEdit',$flags).Invoke($editor,$null)
+if ($editor.GetType().GetField('chord',$flags).GetValue($editor)) {throw 'Escape left pending keys'}
+$oldName=$profile.Items[4].Name
+$profile.Items[4].Name='Unsaved'
+$editor.GetType().GetMethod('CancelEdit',$flags).Invoke($editor,$null)
+if ($profile.Items[4].Name -ne $oldName) {throw 'Escape did not restore previous command'}
+Write-Output 'Recording cancellation and edit rollback passed'
 foreach ($tab in 1,2,3) {
     $editor.GetType().GetField('tab',$flags).SetValue($editor,$tab)
     $editor.GetType().GetMethod('Refresh',$flags).Invoke($editor,$null)
@@ -109,6 +160,7 @@ $savePath=Join-Path $Output ("menus-"+[guid]::NewGuid()+".json")
 try {
     $library.Save($savePath)
     $loaded=[OrbitDeck.DeckLibrary]::Load($savePath)
+    if (!$loaded.Palette.Contains('#00FF00')) {throw 'Lost custom palette'}
     if ($loaded.Current.Name -ne 'Work' -or $loaded.Current.Menu.Open.Code -ne 120 -or
         $loaded.Decks[0].Menu.Items[0].Name -ne 'Map' -or $loaded.Decks[0].Menu.Shape -ne 'Wheel') {throw 'Menu data leaked'}
     $editor.GetType().GetMethod('SelectMenu',$flags).Invoke($editor,@(0))
@@ -145,10 +197,17 @@ $overlay.Step(1)
 $overlay.MouseReleased(1,0)
 if ($script:selected.Caption -ne 'Shift+I+1') {throw 'Wrong selection'}
 $profile.OpenFolder='Hover'
+$profile.Items[2].Dwell=175
+$profile.Items[2].Children[0].Trigger='Hover'
+$profile.Items[2].Children[0].Dwell=1850
+$profile.Items[2].Children[2].Trigger='Click'
+$profile.Validate()
+if ($profile.Items[2].Children[2].OnHover($profile) -or $profile.Items[2].Children[0].Delay($profile) -ne 1850) {throw 'Local timing ignored'}
 $overlay=New-Overlay
 $overlay.Motion(160,0)
 $overlayType.GetMethod('ProcessMotion',$flags).Invoke($overlay,$null)
 if (!$overlayType.GetField('hover',$flags).GetValue($overlay).IsRunning) {throw 'Expected hover timer'}
+if ($overlayType.GetField('dwell',$flags).GetValue($overlay) -ne 175) {throw 'Wrong folder dwell'}
 $overlay.Step(1)
 if ($overlayType.GetField('hover',$flags).GetValue($overlay).IsRunning) {throw 'Stale hover timer'}
 $overlay.Finish($null,$false)
@@ -173,6 +232,40 @@ try {
         if (!$appType.GetField('registered',$flags).GetValue($app)) {throw 'Hotkey not active after switch'}
     }
     Write-Output 'Tray selection, shortcut registration and persistence passed'
+    $source=$appType.GetField('sink',$flags).GetValue($app)
+    $leftAlt=[Windows.Input.KeyEventArgs]::new([Windows.Input.Keyboard]::PrimaryDevice,$source,0,[Windows.Input.Key]::LeftAlt)
+    $escape=[Windows.Input.KeyEventArgs]::new([Windows.Input.Keyboard]::PrimaryDevice,$source,0,[Windows.Input.Key]::Escape)
+    $leftAlt.RoutedEvent=[Windows.Input.Keyboard]::PreviewKeyDownEvent
+    $escape.RoutedEvent=[Windows.Input.Keyboard]::PreviewKeyDownEvent
+    $editType=$editor.GetType()
+    $editType.GetMethod('Edit',$flags).Invoke($editor,@($profile.Items[0]))
+    function Invoke-RecordButton {
+        $buttons=$editor.FindName('Panel').Children | Where-Object {$_ -is [Windows.Controls.DockPanel]}
+        $buttons[0].Children[0].RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))
+    }
+    Invoke-RecordButton
+    $editType.GetMethod('RecordKey',$flags).Invoke($editor,@($editor,$leftAlt))
+    $editType.GetMethod('ReleaseKey',$flags).Invoke($editor,@($editor,$leftAlt))
+    if ($profile.Items[0].Caption -ne 'Alt') {throw 'Alt recording through editor failed'}
+    Invoke-RecordButton
+    $editType.GetMethod('RecordKey',$flags).Invoke($editor,@($editor,$escape))
+    if ($profile.Items[0].Caption -ne 'Alt' -or $editType.GetField('recorder',$flags).GetValue($editor)) {throw 'Escape recording failed'}
+    $editType.GetField('tab',$flags).SetValue($editor,2)
+    $editType.GetMethod('Refresh',$flags).Invoke($editor,$null)
+    Invoke-RecordButton
+    $editType.GetMethod('RecordKey',$flags).Invoke($editor,@($editor,$leftAlt))
+    $editType.GetMethod('ReleaseKey',$flags).Invoke($editor,@($editor,$leftAlt))
+    if ($profile.Open.Code -ne 18) {throw 'Alt opener recording failed'}
+    Write-Output 'Editor key handlers: bare Alt for output and opener, Escape preserves old binding'
+    $send=$assembly.GetType('OrbitDeck.Native').GetMethod('SendChord')
+    $result=$send.Invoke($null,@([IntPtr]::Zero,$alt,$profile.Delivery,[Func[bool]]{return $false})).Result
+    if ($result -notmatch 'unavailable') {throw 'Should not dispatch to a missing window'}
+    $foreground=$assembly.GetType('OrbitDeck.Native').GetMethod('GetForegroundWindow',[Reflection.BindingFlags]'Static,NonPublic')
+    if ($foreground.Invoke($null,$null) -ne [IntPtr]::Zero) {
+        $result=$send.Invoke($null,@([IntPtr]::new(-1),$alt,$profile.Delivery,[Func[bool]]{return $false}))
+        if (!$result.IsCompleted -or $result.Result -notmatch 'lost focus|Cancelled') {throw 'Should not dispatch to a different window'}
+    }
+    Write-Output 'Wrong foreground window rejected before dispatch'
 } finally {
     $appType.GetMethod('Disarm',$flags).Invoke($app,$null)
     $appType.GetField('tray',$flags).GetValue($app).Dispose()
