@@ -1,4 +1,4 @@
-param([Parameter(Mandatory=$true)][string]$Output, [switch]$Visual, [switch]$Live)
+param([Parameter(Mandatory=$true)][string]$Output, [switch]$Visual, [switch]$Live, [switch]$Release)
 $ErrorActionPreference='Stop'
 if (Get-Process OrbitDeck -ErrorAction SilentlyContinue) { throw 'Exit the running OrbitDeck instance before this check.' }
 Add-Type -AssemblyName PresentationFramework,System.Windows.Forms,System.Drawing
@@ -128,6 +128,108 @@ try {
     }
     $peer.TopMost=$false
     Assert-Focus $peer.Handle
+    if ($Release) {
+        $quick=$profile.Clone()
+        $quick.Open=[OrbitDeck.Binding]::new(120)
+        $quick.OnRelease=$true
+        $quick.Shape='Grid'
+        $quick.GridColumns=4
+        $quick.GridGap=16
+        $quick.Execute='Hover'
+        $quick.Dwell=150
+        $quick.ShowGuide=$quick.ShowHint=$true
+        $quick.StayOpen=$true
+        $library.Add('Quick grid',$quick)
+        $mouse=$profile.Clone()
+        $mouse.Open=[OrbitDeck.Binding]::new(4)
+        $mouse.OnRelease=$true
+        $mouse.Items[0].Action='Double tap'
+        $library.Add('Quick wheel',$mouse)
+        $otherMenu=$profile.Clone()
+        $otherMenu.Open=[OrbitDeck.Binding]::new(77)
+        $otherMenu.Items[0].Key=[OrbitDeck.Binding]::new(71)
+        $library.Add('Also bound to output M',$otherMenu)
+        $library.Active=3
+        $library.Save($deck)
+        Start-Deck
+        $peer.Add_KeyDown({ if ($_.KeyValue -eq 120) { $keys.Add('+120') } })
+        function Assert-Released($expected) {
+            Pump-Events 650
+            Assert-Focus $peer.Handle
+            if ([Probe]::FindWindow([IntPtr]::Zero,'OrbitDeck overlay') -ne [IntPtr]::Zero -or "$keys" -ne $expected) {
+                throw "Expected closed menu with '$expected', got '$keys'"
+            }
+            $keys.Clear()
+        }
+        $keys.Clear()
+        foreach ($selection in 'pointer','empty','escape','folder','nested') {
+            Assert-Focus $peer.Handle
+            [Probe]::keybd_event(120,0,0,0)
+            try {
+                Confirm-Overlay
+                [Probe]::keybd_event(120,0,0,0)
+                if ($selection -eq 'pointer') {
+                    [Probe]::mouse_event(32769,[int](65536*($cx-177)/$peer.Width),[int](65536*($cy-64)/$peer.Height),0,0)
+                    Pump-Events 350
+                    Save-View release-grid ($cx-330) ($cy-350) 660 700
+                    [Probe]::mouse_event(6,0,0,0,0)
+                    Pump-Events 100
+                }
+                if ($selection -in 'folder','nested') {
+                    foreach ($vk in 39,39,39) { Send-TestKey $vk }
+                    if ($selection -eq 'nested') { Send-TestKey 13; Send-TestKey 39 }
+                }
+                if ($selection -eq 'escape') {
+                    Send-TestKey 39
+                    Send-TestKey 27
+                    Assert-Focus $peer.Handle
+                    [Probe]::keybd_event(120,0,0,0)
+                    Pump-Events 180
+                    Assert-Focus $peer.Handle
+                } else { Assert-Focus $overlay }
+                if ($keys.Count) {throw "Premature input: $keys"}
+            } finally { [Probe]::keybd_event(120,0,2,0) }
+            $expected=switch ($selection) { 'pointer' {'+77 -77'} 'nested' {'+17 +71 -71 -17'} default {''} }
+            Assert-Released $expected
+            Write-Output "F9 release: $selection passed"
+        }
+        $script:clicks=0
+        [Probe]::mouse_event(32,0,0,0,0)
+        try {
+            Pump-Events 350
+            Assert-Focus $peer.Handle
+            if ([Probe]::FindWindow([IntPtr]::Zero,'OrbitDeck overlay') -eq [IntPtr]::Zero) {throw 'Mouse hold did not open'}
+            Pump-Events 150
+            [Probe]::mouse_event(32769,32768,[int](65536*($cy-160)/$peer.Height),0,0)
+            Pump-Events 250
+            Save-View release-wheel ($cx-270) ($cy-270) 540 540
+            if ($clicks -or $keys.Count) {throw 'Mouse opener leaked or triggered early'}
+        } finally { [Probe]::mouse_event(64,0,0,0,0) }
+        Assert-Released '+77 -77 +77 -77'
+        Send-TestKey 119
+        Confirm-Overlay
+        Send-TestKey 39
+        Send-TestKey 13
+        Assert-Released '+77 -77'
+        $other=New-Object System.Windows.Forms.Form
+        [Probe]::mouse_event(32,0,0,0,0)
+        try {
+            Pump-Events 300
+            Send-TestKey 39
+            $other.Show()
+            $other.Activate()
+            Pump-Events 250
+            Assert-Focus $other.Handle
+        } finally {
+            [Probe]::mouse_event(64,0,0,0,0)
+            Pump-Events 300
+            $other.Dispose()
+        }
+        $peer.Activate()
+        Assert-Released ''
+        Write-Output 'Concurrent openers, keep-focus mouse release, double tap, static F8, sibling output and focus loss passed'
+        return
+    }
     if ($Visual) {
         [IO.File]::Delete($deck)
         Start-Deck

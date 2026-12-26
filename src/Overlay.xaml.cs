@@ -33,6 +33,7 @@ partial class Overlay : Window
     int pendingKey, modifierTap, dwell;
     IntPtr handle, originalWindow;
     public bool Capturing => ready && !closed;
+    public Profile Menu => profile;
     public bool KeepFocus { get; }
     bool OwnsFocus => GetForegroundWindow()==(KeepFocus ? originalWindow : handle);
     public string DeckName { get; set; } = "Default";
@@ -40,14 +41,16 @@ partial class Overlay : Window
     {
         InitializeComponent();
         profile = Face.StyleSet = p;
+        Face.Items = p.Items;
         Face.Resize();
+        bool showHint=p.ShowHint || (test && p.OnRelease);
         HeaderPanel.Visibility = p.ShowHeading ? Visibility.Visible : Visibility.Collapsed;
-        FooterPanel.Visibility = p.ShowHint || p.ShowGuide ? Visibility.Visible : Visibility.Collapsed;
-        Hint.Visibility = p.ShowHint ? Visibility.Visible : Visibility.Collapsed;
+        FooterPanel.Visibility = showHint || p.ShowGuide ? Visibility.Visible : Visibility.Collapsed;
+        Hint.Visibility = showHint ? Visibility.Visible : Visibility.Collapsed;
         Guide.Visibility = p.ShowGuide ? Visibility.Visible : Visibility.Collapsed;
-        if (p.ShowHint && p.ShowGuide) Guide.Margin=new Thickness(0,5,0,0);
+        if (showHint && p.ShowGuide) Guide.Margin=new Thickness(0,5,0,0);
         rehearsal = test;
-        KeepFocus = !test && (p.Delivery.KeepFocus || p.NeedsLiveInput);
+        KeepFocus = !test && p.KeepTarget;
         finished = done;
         Background = new SolidColorBrush(Color.FromArgb((byte)(p.Shade*255/100),5,6,16));
         Pointer.Data = Geometry.Parse(p.Cursor switch {
@@ -62,6 +65,7 @@ partial class Overlay : Window
         PreviewKeyUp += (_,e) => {
             e.Handled = true;
             int vk=Binding.Normalize(Virtual(e));
+            if (rehearsal && profile.OnRelease && vk==profile.Open.Code) { ReleaseOpener(); return; }
             if (EndPress(vk)) { modifierTap=pendingKey=0; return; }
             if (modifierTap!=0 && modifierTap==vk) { modifierTap=0; Navigate(vk,0); }
             if (pendingKey!=0 && pendingKey == vk) { pendingKey = 0; Pick(); }
@@ -107,7 +111,7 @@ partial class Overlay : Window
     {
         // Only scale the menu. Reserve symmetric space for labels so that a
         // changing hint never shifts the wheel or shrinks the text.
-        double margin=profile.ShowHint ? (profile.ShowGuide ? 150 : 110) :
+        double margin=Hint.Visibility==Visibility.Visible ? (profile.ShowGuide ? 150 : 110) :
             profile.ShowGuide ? 70 : profile.ShowHeading ? 40 : 0;
         double fit=Math.Min((width-10)/Face.BoardWidth,(height-2*Math.Min(margin,height/4)-10)/Face.BoardHeight);
         double scale=Math.Min(profile.Scale/100.0,Math.Max(.001,fit));
@@ -121,7 +125,7 @@ partial class Overlay : Window
         Face.Pressed=false;
         Face.Items = path.Count == 0 ? profile.Items : path.Peek().Children;
         bool canvasFolder=path.Count>0 && path.Peek().CanvasFolder;
-        if (Face.CanvasFolder!=canvasFolder)
+        if (Face.CanvasFolder!=canvasFolder || profile.Shape=="Grid")
         {
             Face.CanvasFolder=canvasFolder;
             Face.Resize();
@@ -131,7 +135,8 @@ partial class Overlay : Window
         Face.Level = path.Count == 0 ? "Main menu" : path.Peek().Name;
         Heading.Text = (rehearsal ? "TEST   /   " : "") + DeckName + "   /   " + Face.Level;
         Guide.Text = profile.Previous + "  /  " + profile.Next + "   Navigate      " + profile.Choose +
-            "   Select      " + profile.Back + "   Back      Esc   Close";
+            (profile.OnRelease ? "   Folder      Release "+profile.Open+"   Run" : "   Select") +
+            "      " + profile.Back + "   Back      Esc   Close";
         levelStarted=Environment.TickCount;
         moved = keyboard = false;
         pendingKey=modifierTap=0;
@@ -210,12 +215,18 @@ partial class Overlay : Window
         Face.InvalidateVisual();
         if (i < 0)
         {
+            if (profile.OnRelease)
+            {
+                Hint.Text=(rehearsal ? "Test  ·  Hold "+profile.Open+" and move to a command" : "Release on a command to run it")+"  ·  Esc to cancel";
+                return;
+            }
             Hint.Text = rehearsal ? "Test mode  ·  No keys will be sent" : "Move to an item or scroll to navigate";
             return;
         }
         var entry = Face.Items[i];
         dwell=entry.Delay(profile);
-        Hint.Text = entry.Name + "   ·   " + entry.Caption + (entry.Action=="Tap" ? "" : "   ·   "+entry.Action) +
+        Hint.Text = entry.Name + "   ·   " + entry.Caption +
+            (profile.OnRelease && !entry.Folder ? "   ·   Release "+profile.Open+" to run" : entry.Action=="Tap" ? "" : "   ·   "+entry.Action) +
             (profile.Descriptions && entry.Hint.Length > 0 ? "   —   " + entry.Hint : "");
         if (pointer && entry.OnHover(profile) && (entry.Folder || entry.Key.Code!=0)) hover.Start();
     }
@@ -235,7 +246,7 @@ partial class Overlay : Window
     void Back()
     {
         if (press!=null) return;
-        if (path.Count == 0) { if (!profile.StayOpen) Finish(null,true); }
+        if (path.Count == 0) { if (profile.OnRelease || !profile.StayOpen) Finish(null,true); }
         else { path.Pop(); Level(); }
     }
     void RunLive(Entry entry,CancellationToken released)
@@ -257,7 +268,7 @@ partial class Overlay : Window
     }
     public void ControlPressed(int code,int mods)
     {
-        if (!Capturing || press!=null || (code!=1 && !profile.Choose.Matches(code,mods))) return;
+        if (!Capturing || profile.OnRelease || press!=null || (code!=1 && !profile.Choose.Matches(code,mods))) return;
         ProcessMotion();
         if (Face.Layout=="Canvas" && centered && !keyboard) Select(Face.Hit(position),false);
         if (Face.Selected<0 || !Face.Items[Face.Selected].Continuous) return;
@@ -278,6 +289,14 @@ partial class Overlay : Window
         if (!profile.StayOpen) Finish(null,true);
         return true;
     }
+    public void ReleaseOpener()
+    {
+        if (!Capturing || !profile.OnRelease) return;
+        // The last motion packet may still be waiting for the next animation tick.
+        ProcessMotion();
+        var selected=Face.Selected<0 ? null : Face.Items[Face.Selected];
+        Finish(selected!=null && !selected.Folder && selected.Key.Code!=0 ? selected.ForRelease() : null,true);
+    }
     void Pick()
     {
         if (!Capturing || press!=null) return;
@@ -285,7 +304,7 @@ partial class Overlay : Window
         if (Face.Selected < 0) { Back(); return; }
         var entry = Face.Items[Face.Selected];
         if (entry.Folder) { path.Push(entry); Level(); }
-        else if (!entry.Continuous)
+        else if (!profile.OnRelease && !entry.Continuous)
         {
             if (profile.StayOpen) RunLive(entry,CancellationToken.None);
             else Finish(entry,true);
@@ -295,17 +314,17 @@ partial class Overlay : Window
     {
         e.Handled = true;
         int code = Binding.Normalize(Virtual(e));
-        int mods=(int)Keyboard.Modifiers & 7;
+        int mods=(int)Keyboard.Modifiers & 7 & ~(profile.OnRelease ? profile.Open.Mods : 0);
         if (!e.IsRepeat && !profile.Choose.Mouse) ControlPressed(code,code is 16 or 17 or 18 ? 0 : mods);
         modifierTap = code is 16 or 17 or 18 ? code : 0;
         if (modifierTap!=0) return;
         if (code == 27) Finish(null,true);
         else if (!e.IsRepeat || profile.Next.Code == code || profile.Previous.Code == code)
-            Navigate(code,(int)Keyboard.Modifiers & 7);
+            Navigate(code,mods);
     }
     void Navigate(int code, int mods)
     {
-        if (profile.Open.Matches(code,mods)) Finish(null,true);
+        if (profile.Open.Matches(code,mods)) { if (!profile.OnRelease) Finish(null,true); }
         else if (profile.Next.Matches(code,mods)) Step(1);
         else if (profile.Previous.Matches(code,mods)) Step(-1);
         else if (profile.Back.Matches(code,mods)) Back();
@@ -328,6 +347,7 @@ partial class Overlay : Window
     {
         if (!Capturing) return;
         modifierTap=0;
+        if (rehearsal && profile.OnRelease && code==profile.Open.Code) { ReleaseOpener(); return; }
         if (EndPress(code)) return;
         if (code == 1) Pick();
         else if (code == 2) Back();

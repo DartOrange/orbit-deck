@@ -4,14 +4,36 @@ A configurable shortcut menu for Windows games and desktop applications. Build a
 
 ## Run
 
-Double-click [OrbitDeck.exe](./OrbitDeck.exe) in the project root on Windows 10 or 11 with .NET Framework 4.8. No installer, elevated permissions, network or game files required. The EXE contains the sample deck and all icons.
+**[Download OrbitDeck.exe for Windows](https://github.com/DartOrange/orbit-deck/releases/latest/download/OrbitDeck.exe)** · [Release notes and SHA-256 checksum](https://github.com/DartOrange/orbit-deck/releases/latest)
+
+Double-click the downloaded file on Windows 10 or 11 with .NET Framework 4.8. No installer, elevated permissions, network connection or game files are required. The sample deck and all icons are built in. If you already have the source folder, you can run [OrbitDeck.exe](./OrbitDeck.exe) directly.
+
+![OrbitDeck editor showing the sample wheel and its eight shortcuts](./demo/OrbitDeck.png)
 
 1. On first launch choose **Test overlay** to rehearse. Select **Squad → Rally**; settings should report **Ctrl+G** without sending any keys.
 2. In **Commands**, click a command to edit it. Click its shortcut, hold e.g. **Shift + I + 1** or **J + G + H** together and release. Up to eight non-modifier keys plus Ctrl, Shift and Alt can overlap. This is a chord, not a timed sequence. Choose a glyph, icon color, item background and intensity. Select **Done** to return.
 3. Use **+ Folder** to create a nested level. Open an existing folder by name, or use its **⋯** button to edit its appearance, order or activation. Each level holds 1–12 items, or up to 120 on Canvas; up to ten levels. Changes are drafts until **Save & close**.
 4. In **Appearance**, pick the layout, icon / label style, cursor and scale. The area around the menu is fully transparent at 0% dimming (default). This setting is independent of item backgrounds. Use **Controls** to rebind the opener and navigation or change click / hover behavior. Try a longer delay before enabling hover execution.
 5. **Save & close** keeps OrbitDeck in the notification area. Focus the target application and press **F8**. The sample bindings are illustrative, not tied to a particular game. Match them to your actual controls.
-6. Double-click the tray icon or run the EXE again to edit. The tray menu can pause the shortcut or exit. Settings suspend global shortcuts; **Test overlay** works with the draft.
+6. Double-click the tray icon or run the EXE again to edit. The tray menu can pause all shortcuts or exit. Settings suspend global shortcuts; **Test overlay** works with the draft.
+
+### Toggle and hold menus
+
+Keep the sample on **F8** and add a quick menu alongside it:
+
+1. In **Menus**, choose **Duplicate** and give the copy a name. Selecting a row changes what you edit, not which shortcuts work. A copy that shares an active shortcut starts inactive.
+2. In **Controls**, set **Menu shortcut** to **F9** and **Opening behavior** to **Hold & release**. In **Menus**, turn on **Active** for both rows, then **Save & close**.
+3. Press **F8** to open the original menu as usual. With the overlay closed, hold **F9**, point at a command and release **F9** to run it. No click is needed. Middle and side mouse buttons work too.
+
+Hold mode waits for release even on items set to Hover. Scroll or use navigation keys to select; click, use Select or hover as configured to enter folders while holding. Release over empty space, a folder or an unassigned item to cancel. **Esc** cancels even if the opener is still down. For a combination, release the main key or mouse button; delivery waits for any held modifiers to lift.
+
+Release always closes the menu. Double tap still sends two presses; Hold and Repeat send one tap because the opener is already up. Switch back to **Toggle** to use the original click, hover, Stay open and continuous actions. In **Test overlay**, the menu is already open: hold the configured shortcut, select and release to rehearse without sending keys.
+
+Mouse buttons and bare modifiers in Hold mode keep the target focused. Other keyboard shortcuts let you choose the focus mode. Use **Keep target focused** if switching windows interrupts your application.
+
+### Grid layout
+
+In **Appearance → Layout → Grid**, choose **Auto** or **1–12 columns** and adjust **Gap between cells** (0–32 px). Preview updates immediately. Items fill rows from left to right. Shorter folders use only as many columns as they need; Canvas folders keep their own arrangement. Auto preserves the original square-root layout. Long rows and columns scale to fit the screen.
 
 ### Build a keyboard or custom canvas
 
@@ -40,7 +62,7 @@ Stay open, Hold and Repeat keep the target focused for the entire menu so it can
 
 ### Multiple menus
 
-In **Menus**, use **New** for a blank menu or **Duplicate** to start from an independent copy. Rename it, select **Commands** and configure its own shortcuts, colors and layout. **Save & close** saves all menus and activates the selected one. Right-click the tray icon → **Switch menu** to switch directly. The selection is remembered across restarts. Only the current menu's opener is active. Menus are not tied to executables: a writing menu, a browser menu and a game menu can all use the same opener.
+Use **New** for a blank menu or **Duplicate** for an independent copy. **Save & close** saves all menus and their active switches. Active menus need distinct openers. Inactive menus can share a shortcut. Right-click the tray icon → **Active menus** to toggle individual menus. Enabling a menu here replaces any other menu on that same shortcut, leaving the rest alone. Only one overlay is visible at a time. Older libraries start with just the previously selected menu active.
 
 | Default | Action |
 | --- | --- |
@@ -50,7 +72,7 @@ In **Menus**, use **New** for a blank menu or **Duplicate** to start from an ind
 | Wheel / Left / Right | Move selection |
 | Escape | Cancel the whole menu |
 
-Controls accept a single key with optional Ctrl, Alt or Shift, or the middle / side mouse buttons. To bind Alt alone, press and release it without another key. A bare modifier opener triggers on release; use a distinct key if another application uses Alt for menus. Escape is never recorded. It cancels recording, discards an open item edit or closes the overlay. Older Escape commands become **Not set** without deleting the item. Assign a new shortcut before using them.
+Controls accept a single key with optional Ctrl, Alt or Shift, or the middle / side mouse buttons. To bind Alt alone, press and release it without another key. In Toggle mode a bare modifier opens on release. In Hold mode it opens immediately and takes over that modifier, so prefer a dedicated key if you also use it for shortcuts. Escape is never recorded. It cancels recording, discards an open item edit or closes the overlay. Older Escape commands become **Not set** without deleting the item. Assign a new shortcut before using them.
 
 ### Tuning individual items
 
@@ -71,7 +93,7 @@ Controls accept a single key with optional Ctrl, Alt or Shift, or the middle / s
 
 ## Compatibility and local data
 
-Use windowed or borderless fullscreen. By default the overlay takes foreground focus and uses a temporary low-level mouse filter for movement, clicks and scrolling, drawing its own pointer. With a mouse opener the filter also listens for that button while idle. Ordinary keyboard activation uses a registered Windows hotkey. A keyboard filter handles bare modifier activation, navigation in keep-focus mode and pending cancellation. The app checks the original foreground window before sending keyboard input and releases keys in reverse order.
+Use windowed or borderless fullscreen. By default the overlay takes foreground focus and uses a temporary low-level mouse filter for movement, clicks and scrolling, drawing its own pointer. With a mouse opener the filter also listens for that button while idle. Ordinary keyboard activation uses registered Windows hotkeys. A keyboard filter handles held openers, bare modifier activation, navigation in keep-focus mode and pending cancellation. The app checks the original foreground window before sending keyboard input and releases keys in reverse order.
 
 This is not exclusive device isolation. Exclusive fullscreen, background raw input, games that minimize on focus loss, elevated windows, competing hotkeys and protected input may prevent the overlay from working or allow a game to receive input. No injection into game processes, driver or anti-cheat bypass. Check the game's rules before using shortcuts. Test in a safe area before relying on a binding.
 
@@ -96,4 +118,5 @@ powershell -NoProfile -File tests/Layouts.ps1 -Output $env:TEMP
 powershell -NoProfile -File tests/Desktop.ps1 -Output $env:TEMP
 powershell -NoProfile -File tests/Desktop.ps1 -Output $env:TEMP -Visual
 powershell -NoProfile -File tests/Desktop.ps1 -Output $env:TEMP -Live
+powershell -NoProfile -File tests/Desktop.ps1 -Output $env:TEMP -Release
 ```

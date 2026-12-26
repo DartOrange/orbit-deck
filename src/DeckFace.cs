@@ -21,8 +21,14 @@ sealed class DeckFace : FrameworkElement
     public bool Designing;
     public int Editing = -1;
     public bool Pressed;
-    public double BoardWidth => Layout=="Canvas" ? CanvasTile.BoardWidth : Side;
-    public double BoardHeight => Layout=="Canvas" ? CanvasTile.BoardHeight : Side;
+    int Count => Max(1,Items?.Count ?? StyleSet.Items.Count);
+    int Columns => StyleSet.GridColumns==0 ? (int)Ceiling(Sqrt(Count)) : Min(Count,StyleSet.GridColumns);
+    int Rows => (Count+Columns-1)/Columns;
+    // Grow long rows/columns before fitting to the screen rather than crushing labels.
+    public double BoardWidth => Layout=="Canvas" ? CanvasTile.BoardWidth :
+        Layout=="Grid" ? Max(500,28+Columns*(94+StyleSet.GridGap)) : Side;
+    public double BoardHeight => Layout=="Canvas" ? CanvasTile.BoardHeight :
+        Layout=="Grid" ? Max(500,36+Rows*(86+StyleSet.GridGap)) : Side;
     public double Side => Layout=="Wheel" ? Max(500,2*StyleSet.Wheel.Outer+24) : 500;
     public Point Center => new(BoardWidth/2,BoardHeight/2);
     public void Resize()
@@ -53,10 +59,10 @@ sealed class DeckFace : FrameworkElement
             double step = Min(68, 468.0 / n);
             return new Rect(91, 250 + (i - n / 2.0) * step + 2, 318, step - 4);
         }
-        int cols = (int)Ceiling(Sqrt(n)), rows = (n + cols - 1) / cols;
-        double w = Min(150, 472.0 / cols), h = Min(120, 464.0 / rows);
-        return new Rect(250 + (i % cols - cols / 2.0) * w + 4,
-            250 + (i / cols - rows / 2.0) * h + 4, w - 8, h - 8);
+        int cols=Columns, rows=Rows, gap=StyleSet.GridGap;
+        double w=Min(142+gap,(BoardWidth-28)/cols), h=Min(112+gap,(BoardHeight-36)/rows);
+        return new Rect(Center.X + (i % cols - cols / 2.0) * w + gap/2.0,
+            Center.Y + (i / cols - rows / 2.0) * h + gap/2.0, w-gap, h-gap);
     }
 
     public int Hit(Point p)

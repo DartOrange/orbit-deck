@@ -23,10 +23,11 @@ partial class Editor
         string name="Keyboard";
         for (int i=2;library.Decks.Any(d=>string.Equals(d.Name.Trim(),name,StringComparison.OrdinalIgnoreCase));i++)
             name="Keyboard "+i;
-        library.Decks.Add(new NamedMenu { Name=name, Menu=CanvasTile.Keyboard() });
+        library.Add(name,CanvasTile.Keyboard());
         tab=0;
         SelectMenu(library.Decks.Count-1);
-        UpdateStatus("Keyboard ready   ·   Stay open is on. Drag any key to customize it.");
+        UpdateStatus(library.Current.Enabled==true ? "Keyboard ready   ·   Stay open is on. Drag any key to customize it." :
+            "Keyboard ready   ·   Choose a free opener in Controls, then enable it in Menus.");
     }
 
     void AddKeyboardFolder()

@@ -60,7 +60,9 @@ partial class Editor : Window
     }
     void UpdateStatus(string message = null, bool error = false)
     {
-        Status.Text = message ?? (DeckName + "   ·   " + draft.Open + "       /       Close settings to enable the shortcut.");
+        Status.Text = message ?? (DeckName + "   ·   " + draft.Open + "       /       " +
+            (library.Current.Enabled!=true ? "Inactive  ·  Enable in Menus" :
+            draft.OnRelease ? "Hold to open  ·  Release to run" : "Toggle  ·  Shortcuts resume when settings close"));
         Status.Foreground = Ink(error ? "#FF9BAC" : "#B6B9D3");
     }
     void Highlight(int i)
@@ -125,9 +127,9 @@ partial class Editor : Window
         Preview.Editing=Items.IndexOf(editing);
         Preview.CanvasFolder=CanvasFolder;
         Preview.StyleSet = draft;
-        Preview.Resize();
         Preview.Level = path.Count == 0 ? "Main menu" : path.Peek().Name;
         Preview.Items = Items;
+        Preview.Resize();
         PreviewTitle.Text = DeckName + "    /    " + Preview.Layout;
         Highlight(Items.IndexOf(editing));
         UpdateStatus();
@@ -244,25 +246,46 @@ partial class Editor : Window
         while (library.Decks.Any(d => string.Equals(d.Name.Trim(),name,StringComparison.OrdinalIgnoreCase)))
             name = stem+" "+count++;
         var menu = duplicate ? draft.Clone() : new Profile();
-        library.Decks.Add(new NamedMenu { Name=name, Menu=menu });
+        library.Add(name,menu);
         SelectMenu(library.Decks.Count-1);
         if (!duplicate) { tab=0; Refresh(); }
-        UpdateStatus(duplicate ? "Copy created. Edit the name, then choose Commands." :
+        UpdateStatus(library.Current.Enabled!=true ? "Inactive   ·   Choose a free opener in Controls, then enable this menu in Menus." :
+            duplicate ? "Copy created. Edit the name, then choose Commands." :
             "Add a command, then rename this menu under Menus.");
     }
     void Menus()
     {
-        Header("Menus","Select a menu to edit. Save to make it active.");
+        Header("Menus","Select a menu to edit. Each active menu needs its own shortcut.");
         Input("Selected menu name",DeckName,28,value=>{
             library.Current.Name=value;
             PreviewTitle.Text=value+"    /    "+Preview.Layout;
             UpdateStatus();
         });
-        Caption("Available menus");
+        Caption($"{library.EnabledMenus.Count()} active   ·   {library.Decks.Count} menus");
         foreach (var slot in library.Decks)
         {
+            var line = new DockPanel { Margin=new Thickness(0,0,0,6) };
+            bool enabled=slot.Enabled==true;
+            var toggle=Btn(enabled ? "✓  Active" : "Inactive",()=>{
+                slot.Enabled=!enabled;
+                Rebuild();
+                var open=slot.Menu.Open;
+                var conflict=library.EnabledMenus.FirstOrDefault(d=>d!=slot && d.Menu.Open.Matches(open.Code,open.Mods));
+                if (!enabled && conflict!=null) UpdateStatus($"{open} is also active for {conflict.Name}. Change an opener in Controls.",true);
+            });
+            toggle.Width=94;
+            toggle.Margin=new Thickness(8,0,0,0);
+            toggle.ToolTip=(enabled ? "Disable " : "Enable ")+slot.Name;
+            if (enabled)
+            {
+                toggle.Foreground=Ink("#83EBD3");
+                toggle.Background=Ink("#1C393C");
+                toggle.BorderBrush=Ink("#357069");
+            }
+            DockPanel.SetDock(toggle,Dock.Right);
+            line.Children.Add(toggle);
             var row = new DockPanel();
-            var badge = Text(slot.Menu.Open.ToString(),13,"#BBB9DE");
+            var badge = Text((slot.Menu.OnRelease ? "Hold  ·  " : "Toggle  ·  ")+slot.Menu.Open,13,"#BBB9DE");
             DockPanel.SetDock(badge,Dock.Right);
             row.Children.Add(badge);
             bool selected=slot==library.Current;
@@ -274,14 +297,14 @@ partial class Editor : Window
                 box.TextChanged += (_,_)=>name.Text="●   "+slot.Name;
             }
             var button=Btn(row,()=>SelectMenu(library.Decks.IndexOf(slot)),selected);
-            button.Margin=new Thickness(0,0,0,6);
             button.HorizontalContentAlignment=HorizontalAlignment.Stretch;
-            Panel.Children.Add(button);
+            line.Children.Add(button);
+            Panel.Children.Add(line);
         }
         var keyboard=Btn("＋   Keyboard canvas",AddKeyboard,true);
         keyboard.Margin=new Thickness(0,8,0,0);
         Panel.Children.Add(keyboard);
-        var note=Text("Each menu keeps its own shortcuts, commands and appearance. Use Switch menu in the tray to change menus without opening settings.",13,"#AFB3D1");
+        var note=Text("Set each opener and its behavior in Controls. Use Active menus in the tray to enable or disable shortcuts without opening settings.",13,"#AFB3D1");
         note.TextWrapping=TextWrapping.Wrap;
         note.Margin=new Thickness(0,12,0,0);
         Panel.Children.Add(note);
@@ -402,10 +425,12 @@ partial class Editor : Window
         }
         if (!e.Folder)
         {
-            Choice("Key action",Profile.Actions,e.Action,value=>e.Action=value);
-            if (e.Action is "Double tap" or "Repeat")
+            Choice("Key action",draft.OnRelease ? Profile.Actions.Take(2) : Profile.Actions,
+                draft.OnRelease && e.Continuous ? "Tap" : e.Action,value=>e.Action=value);
+            if (e.Action=="Double tap" || (!draft.OnRelease && e.Action=="Repeat"))
                 Range("Time between presses",40,1000,10,e.Interval," ms",v=>e.Interval=v);
-            if (e.Continuous)
+            if (draft.OnRelease) Caption(e.Continuous ? e.Action+" acts as Tap in release mode." : "Release the opener to run this command.");
+            else if (e.Continuous)
             {
                 var help=Text("Hold the left mouse button or Select. Release to stop. Hover is disabled for this command.",13,"#80E4D0");
                 help.TextWrapping=TextWrapping.Wrap;
@@ -415,7 +440,8 @@ partial class Editor : Window
         var styles=Profile.Styles.Where(mode=>!e.Folder || mode!="Key only");
         Choice("Display",new[]{"Default"}.Concat(styles),e.Display,value=>e.Display=value);
         ImageRow(e);
-        if (!e.Continuous) Choice(e.Folder ? "Enter folder" : "Run command",new[]{"Default","Click","Hover"},e.Trigger,value=>e.Trigger=value);
+        if (e.Folder || (!draft.OnRelease && !e.Continuous))
+            Choice(e.Folder ? "Enter folder" : "Run command",new[]{"Default","Click","Hover"},e.Trigger,value=>e.Trigger=value);
         if (e.OnHover(draft))
         {
             Choice("Hover timing",new[]{"Menu default","Custom"},e.Dwell==0 ? "Menu default" : "Custom",
@@ -551,6 +577,13 @@ partial class Editor : Window
         Header("Appearance","Choose a layout and adjust the overlay.");
         if (CanvasFolder) Caption("Canvas folder   ·   Layout below applies to the main menu.");
         Choice("Layout",draft.RequiresCanvas ? new[]{"Canvas"} : Profile.Shapes,draft.Shape,v=>draft.Shape=v);
+        if (Preview.Layout=="Grid")
+        {
+            Choice("Columns",new[]{"Auto"}.Concat(Enumerable.Range(1,Profile.Capacity).Select(i=>i.ToString())),
+                draft.GridColumns==0 ? "Auto" : draft.GridColumns.ToString(),
+                v=>draft.GridColumns=v=="Auto" ? 0 : int.Parse(v));
+            Range("Gap between cells",0,32,1,draft.GridGap," px",v=>{ draft.GridGap=v; Preview.Resize(); });
+        }
         if (OnCanvas)
         {
             if (draft.RequiresCanvas) Caption("Other layouts support up to 12 items per level.");
@@ -580,19 +613,32 @@ partial class Editor : Window
     void Controls()
     {
         Header("Controls","Select a binding, then press a key or mouse button.");
-        Record("Open / close overlay",draft.Open,v=>draft.Open=v);
-        Choice("After a command",new[]{"Close menu","Stay open"},draft.StayOpen ? "Stay open" : "Close menu",
-            v=>draft.StayOpen=v=="Stay open");
-        if (draft.StayOpen) Caption("Close with Esc or the opener. Back only leaves folders.");
+        Record("Menu shortcut",draft.Open,v=>draft.Open=v);
+        Choice("Opening behavior",new[]{"Toggle","Hold & release"},draft.OnRelease ? "Hold & release" : "Toggle",
+            v=>draft.OnRelease=v=="Hold & release");
+        if (draft.OnRelease)
+        {
+            var help=Text("Hold the shortcut, point to a command and release to run it. Esc or release on empty space cancels. Hold and Repeat actions send one tap.",13,"#80E4D0");
+            help.TextWrapping=TextWrapping.Wrap;
+            Panel.Children.Add(help);
+        }
+        else
+        {
+            Choice("After a command",new[]{"Close menu","Stay open"},draft.StayOpen ? "Stay open" : "Close menu",
+                v=>draft.StayOpen=v=="Stay open");
+            if (draft.StayOpen) Caption("Close with Esc or the opener. Back only leaves folders.");
+        }
         Record("Previous item",draft.Previous,v=>draft.Previous=v);
         Record("Next item",draft.Next,v=>draft.Next=v);
         Record("Select",draft.Choose,v=>draft.Choose=v);
         Record("Go back",draft.Back,v=>draft.Back=v);
         Choice("Enter folders",Profile.Modes,draft.OpenFolder,v=>draft.OpenFolder=v);
-        Choice("Run commands",Profile.Modes,draft.Execute,v=>draft.Execute=v);
+        if (!draft.OnRelease) Choice("Run commands",Profile.Modes,draft.Execute,v=>draft.Execute=v);
         Range("Hover delay",150,1500,50,draft.Dwell," ms",v=>draft.Dwell=v);
         var delivery=draft.Delivery;
-        if (draft.NeedsLiveInput)
+        if (draft.OnRelease && (draft.Open.Mouse || draft.Open.Modifier))
+            Caption("Mouse and modifier holds keep the target focused.");
+        else if (draft.NeedsLiveInput)
         {
             var focus=Text("Stay open, Hold and Repeat keep the target focused so it can receive keys while the menu is visible.",13,"#80E4D0");
             focus.TextWrapping=TextWrapping.Wrap;

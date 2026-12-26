@@ -77,6 +77,20 @@ try {
     if ($fixed.Current.Menu.Items[0].Key.Code -ne 0 -or $fixed.Current.Menu.Items[1].Key.Code -ne 73) {throw 'Unsafe Escape migration'}
 } finally { if (Test-Path $temporary) {[IO.File]::Delete($temporary)} }
 Write-Output 'Bare Alt, Alt+1, Escape reservation and safe legacy loading passed'
+$legacy.Current.Menu.Items[0].Key.Code=77
+$legacy.Decks.Add([OrbitDeck.NamedMenu]::new())
+$legacy.Active=1
+$legacy.Current.Name='Older menu'
+try {
+    $legacy.Save($temporary)
+    $json=[IO.File]::ReadAllText($temporary) -replace '"Enabled":(true|false|null),','' -replace '"Grid(Columns|Gap)":\d+,','' -replace '"OnRelease":false,',''
+    if ($json.Contains('"Enabled"')) {throw 'Invalid legacy fixture'}
+    [IO.File]::WriteAllText($temporary,$json)
+    $fixed=[OrbitDeck.DeckLibrary]::Load($temporary)
+    if ($fixed.Decks[0].Enabled -or !$fixed.Current.Enabled -or $fixed.Current.Menu.OnRelease -or
+        $fixed.Current.Menu.GridColumns -ne 0 -or $fixed.Current.Menu.GridGap -ne 8) {throw 'Legacy menu migration failed'}
+} finally { if (Test-Path $temporary) {[IO.File]::Delete($temporary)} }
+Write-Output 'Legacy library enables only the formerly selected menu'
 function Save-Layout($element,$width,$height,$name) {
     $element.Measure([Windows.Size]::new($width,$height))
     $element.Arrange([Windows.Rect]::new(0,0,$width,$height))
@@ -297,10 +311,35 @@ $library.Current.Name='Work'
 $library.Current.Menu.Items[0].Name='Search'
 $library.Current.Menu.Shape='Grid'
 $library.Current.Menu.Open.Code=120
+if ($library.Current.Enabled -or !$library.Decks[0].Enabled) {throw 'Duplicate changed active bindings'}
+$editor.GetType().GetMethod('Refresh',$flags).Invoke($editor,$null)
+$panel=$editor.FindName('Panel')
+$row=$panel.Children | Where-Object {$_ -is [Windows.Controls.DockPanel] -and $_.Children[0].Content -eq 'Inactive'}
+$row.Children[0].RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))
+if (!$library.Current.Enabled) {throw 'Enable menu button'}
+$library.Current.Menu.Open.Code=119
+try { $library.Validate(); throw 'Duplicate active opener accepted' } catch [IO.InvalidDataException] {}
+$library.Current.Menu.Open.Code=120
+foreach ($tab in 1,2) {
+    $editor.GetType().GetField('tab',$flags).SetValue($editor,$tab)
+    $editor.GetType().GetMethod('Refresh',$flags).Invoke($editor,$null)
+    $option=if ($tab -eq 1) {'4'} else {'Hold & release'}
+    $button=$panel.Children | Where-Object {$_ -is [Windows.Controls.WrapPanel]} |
+        ForEach-Object {$_.Children} | Where-Object {$_.Content -eq $option}
+    $button.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))
+    if ($tab -eq 1) {
+        $gap=$panel.Children | Where-Object {$_ -is [Windows.Controls.Slider] -and $_.Maximum -eq 32}
+        $gap.Value=16
+    }
+    Show-Page "release-tab$tab"
+}
+$editor.GetType().GetField('tab',$flags).SetValue($editor,3)
 $savePath=Join-Path $Output ("menus-"+[guid]::NewGuid()+".json")
 try {
     $library.Save($savePath)
     $loaded=[OrbitDeck.DeckLibrary]::Load($savePath)
+    if (@($loaded.EnabledMenus).Count -ne 2 -or !$loaded.Current.Menu.OnRelease -or
+        $loaded.Current.Menu.GridGap -ne 16 -or $loaded.Current.Menu.GridColumns -ne 4) {throw 'Menu options lost'}
     if (!$loaded.Palette.Contains('#00FF00')) {throw 'Lost custom palette'}
     if (!$loaded.Current.Menu.ShowHeading -or !$loaded.Current.Menu.ShowHint -or !$loaded.Current.Menu.ShowGuide -or
         $loaded.Decks[0].Menu.ShowHint -or $loaded.Current.Menu.Wheel.Outer -ne 840 -or
@@ -360,6 +399,55 @@ foreach ($shape in 'Wheel','Grid','Stack') {
     $window.Finish($null,$false)
 }
 $profile.Execute='Click'
+$originalProfile=$profile
+$profile=$loaded.Current.Menu.Clone()
+$profile.Execute='Hover'
+$profile.StayOpen=$true
+$profile.Items[0].Action='Repeat'
+foreach ($cols in 1..12) {
+    $profile.GridColumns=$cols
+    $window=New-Overlay
+    $grid=$window.FindName('Face')
+    $cell=$grid.GetType().GetMethod('Cell',$flags)
+    for ($i=0;$i -lt $profile.Items.Count;$i++) {
+        $rect=$cell.Invoke($grid,@($i))
+        if ($rect.Right -gt $grid.Width -or $rect.Bottom -gt $grid.Height -or
+            $grid.Hit([Windows.Point]::new($rect.Left+5,$rect.Top+5)) -ne $i) {throw "Grid hit $cols / $i"}
+        if ($i -eq 0) {$first=$rect}
+        if ($i -eq $cols -and ($rect.Left -ne $first.Left -or $rect.Top-$first.Bottom -ne 16)) {throw 'Wrong row break or gap'}
+    }
+    $window.ReleaseOpener()
+    if ($script:selected) {throw 'Neutral release should cancel'}
+}
+$profile.GridColumns=4
+$window=New-Overlay
+$window.Step(1)
+$window.ControlPressed(1,0)
+$window.MouseReleased(1,0)
+if (!$window.Capturing -or $profile.Items[1].OnHover($profile)) {throw 'Early command activation'}
+$window.ReleaseOpener()
+if ($script:selected.Action -ne 'Tap' -or $profile.Items[0].Action -ne 'Repeat') {throw 'Unsafe continuous release action'}
+$window=New-Overlay
+1..3 | ForEach-Object { $window.Step(1) }
+$window.ReleaseOpener()
+if ($script:selected) {throw 'Folder executed on release'}
+$window=New-Overlay
+$window.Motion(-177,-64)
+$window.ReleaseOpener()
+if ($script:selected.Name -ne 'Search') {throw 'Last motion was not processed before release'}
+$window=New-Overlay
+$window.Step(1)
+$window.Finish($null,$false)
+$window.ReleaseOpener()
+if ($script:selected) {throw 'Cancelled selection fired on key up'}
+$window=New-Overlay
+$window.Step(1)
+$window.Step(1)
+$window.Motion(60,0)
+$window.ReleaseOpener()
+if ($script:selected) {throw 'Moving into the grid gap did not cancel'}
+$profile=$originalProfile
+Write-Output 'Grid columns, hit testing, spacing, neutral/folder cancellation and release behavior passed'
 $profile.Shape='Wheel'
 $profile.Wheel.SetRadius(640)
 $profile.Wheel.SetSize(400)
@@ -547,13 +635,35 @@ try {
     $appType.GetField('library',$flags).SetValue($app,$library)
     $appType.GetMethod('TrayText',$flags).Invoke($app,$null)
     $switcher=$appType.GetField('switcher',$flags).GetValue($app)
-    foreach ($index in 1,0) {
+    foreach ($index in 1,0,1,0) {
+        $enabled=!$switcher.DropDownItems[$index].Checked
         $switcher.DropDownItems[$index].PerformClick()
         $read=[OrbitDeck.DeckLibrary]::Load($tempFile)
-        if ($read.Active -ne $index -or !$switcher.DropDownItems[$index].Checked) {throw 'Tray selection failed'}
-        if (!$appType.GetField('registered',$flags).GetValue($app)) {throw 'Hotkey not active after switch'}
+        if ($read.Active -ne 0 -or $switcher.DropDownItems[$index].Checked -ne $enabled -or
+            $read.Decks[$index].Enabled -ne $enabled) {throw 'Tray activation failed'}
+        if ($appType.GetField('registered',$flags).GetValue($app).Count -ne @($read.EnabledMenus).Count) {throw 'Wrong hotkey count'}
     }
     Write-Output 'Tray selection, shortcut registration and persistence passed'
+    $appType.GetMethod('Disarm',$flags).Invoke($app,$null)
+    $baseline=$profile
+    $profile=$loaded.Current.Menu.Clone()
+    $opener=$appType.GetMethod('OpenerEvent',$flags)
+    foreach ($control in 120,4,5,6) {
+        $profile.Open=[OrbitDeck.Binding]::new($control)
+        $window=New-Overlay
+        $window.Motion(-177,-64)
+        $appType.GetField('overlay',$flags).SetValue($app,$window)
+        $appType.GetField('releaseOpener',$flags).SetValue($app,$control)
+        if (!$opener.Invoke($app,@($control,$control,$true))) {throw 'Repeated down escaped'}
+        if ($opener.Invoke($app,@(121,121,$false))) {throw 'Wrong release captured'}
+        if (!$opener.Invoke($app,@($control,$control,$false))) {throw 'Matching release missed'}
+        $app.Dispatcher.Invoke([Action]{},[Windows.Threading.DispatcherPriority]::Background)
+        if ($window.Capturing -or $script:selected.Name -ne 'Search') {throw "Release routing failed for $control"}
+        if ($opener.Invoke($app,@($control,$control,$false))) {throw 'Duplicate release captured'}
+        $appType.GetField('overlay',$flags).SetValue($app,$null)
+    }
+    $profile=$baseline
+    Write-Output 'Keyboard, middle and side button release routing, repeats and mismatched up events passed'
     $source=$appType.GetField('sink',$flags).GetValue($app)
     $leftAlt=[Windows.Input.KeyEventArgs]::new([Windows.Input.Keyboard]::PrimaryDevice,$source,0,[Windows.Input.Key]::LeftAlt)
     $escape=[Windows.Input.KeyEventArgs]::new([Windows.Input.Keyboard]::PrimaryDevice,$source,0,[Windows.Input.Key]::Escape)

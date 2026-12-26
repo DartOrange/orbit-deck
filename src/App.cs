@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
@@ -16,23 +18,24 @@ sealed class App : Application
     readonly string file = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "OrbitDeck","deck.json");
     readonly Forms.NotifyIcon tray = new();
-    readonly Forms.ToolStripMenuItem pause = new("Pause shortcut");
+    readonly Forms.ToolStripMenuItem pause = new("Pause shortcuts");
     readonly MouseProc callback;
     readonly MouseProc keyboardCallback;
     readonly Forms.ToolStripMenuItem lastAction = new("No command sent yet") { Enabled=false };
     IntPtr keyboardHook;
-    bool modifierArmed;
+    NamedMenu modifierArmed;
     int outputModifiers;
     int ControlModifiers => Modifiers & ~outputModifiers;
     volatile bool cancelDelivery;
-    readonly System.Collections.Generic.Dictionary<int,int> heldControls = new();
+    readonly Dictionary<int,int> heldControls = new();
+    readonly Dictionary<int,NamedMenu> registered = new();
     readonly HwndSource sink;
     IntPtr hook;
-    bool registered, paused, busy, opening;
+    bool paused, busy, opening;
     int releaseOpener;
-    readonly Forms.ToolStripMenuItem switcher = new("Switch menu");
+    bool registeredPress;
+    readonly Forms.ToolStripMenuItem switcher = new("Active menus");
     DeckLibrary library;
-    Profile profile => library.Current.Menu;
     Editor editor;
     Overlay overlay;
 
@@ -97,21 +100,27 @@ sealed class App : Application
     void TrayText()
     {
         pause.Checked = paused;
-        var text = "OrbitDeck  ·  " + (paused ? "Paused" : profile.Open.ToString()) + "  ·  " + library.Current.Name;
+        var text = "OrbitDeck  ·  " + (paused ? "Paused" : library.EnabledMenus.Count()+" active") +
+            "  ·  " + string.Join(", ",library.EnabledMenus.Select(d=>d.Menu.Open.ToString()));
         tray.Text = text.Substring(0,Math.Min(text.Length,63));
         switcher.DropDownItems.Clear();
         foreach (var deck in library.Decks)
         {
-            var item = new Forms.ToolStripMenuItem(deck.Name.Replace("&","&&")) { Checked = deck==library.Current };
+            var item = new Forms.ToolStripMenuItem(deck.Name.Replace("&","&&")) {
+                Checked = deck.Enabled==true, ShortcutKeyDisplayString = (deck.Menu.OnRelease ? "Hold " : "")+deck.Menu.Open };
             item.Click += (_,_) => Switch(deck);
             switcher.DropDownItems.Add(item);
         }
     }
     void Switch(NamedMenu deck)
     {
-        if (editor != null || overlay != null || busy || deck == library.Current) return;
+        if (editor != null || overlay != null || busy || opening) return;
         var draft = DeckLibrary.Copy(library);
-        draft.Active = library.Decks.IndexOf(deck);
+        var slot=draft.Decks[library.Decks.IndexOf(deck)];
+        var open=slot.Menu.Open;
+        var previous=draft.BoundTo(open.Code,open.Mods);
+        if (previous!=null) previous.Enabled=false;
+        slot.Enabled=deck.Enabled!=true;
         Disarm();
         bool wasPaused = paused;
         try { Save(draft); }
@@ -133,18 +142,38 @@ sealed class App : Application
     bool Arm()
     {
         if (paused) return true;
-        if (profile.Open.Mouse) return Hook();
-        if (profile.Open.Modifier) return WatchKeyboard();
-        if (!registered) registered = RegisterHotKey(sink.Handle,1,profile.Open.Mods | 0x4000,profile.Open.Code);
-        return registered;
+        for (int i=0;i<library.Decks.Count;i++)
+        {
+            var deck=library.Decks[i];
+            if (deck.Enabled!=true) continue;
+            var key=deck.Menu.Open;
+            int id=i+1;
+            bool ok=key.Mouse ? Hook() : (!key.Modifier && !deck.Menu.OnRelease) || WatchKeyboard();
+            if (ok && !key.Mouse && !key.Modifier && !registered.ContainsKey(id))
+            {
+                ok=RegisterHotKey(sink.Handle,id,key.Mods | 0x4000,key.Code);
+                if (ok) registered.Add(id,deck);
+            }
+            if (!ok) { Disarm(); return false; }
+        }
+        return true;
+    }
+    void UnregisterExcept(Profile keep)
+    {
+        foreach (var pair in registered.ToArray())
+        {
+            if (pair.Value.Menu==keep) continue;
+            UnregisterHotKey(sink.Handle,pair.Key);
+            registered.Remove(pair.Key);
+        }
     }
     void Disarm()
     {
         StopWatchingKeyboard();
         Unhook();
         releaseOpener = 0;
-        if (registered) UnregisterHotKey(sink.Handle,1);
-        registered = false;
+        registeredPress=false;
+        UnregisterExcept(null);
     }
     bool WatchKeyboard()
     {
@@ -153,18 +182,52 @@ sealed class App : Application
     }
     void StopWatchingKeyboard()
     {
-        modifierArmed=false;
+        modifierArmed=null;
         outputModifiers=0;
         heldControls.Clear();
         if (keyboardHook!=IntPtr.Zero) UnhookWindowsHookEx(keyboardHook);
         keyboardHook=IntPtr.Zero;
     }
-    // Limited to bare modifier activation, non-activating navigation and pending cancellation.
+    // Keep the matching up event paired with its down, even if modifiers lift
+    // first, the OS repeats the key, or Escape already dismissed the overlay.
+    bool OpenerEvent(int physical,int code,bool down)
+    {
+        if (releaseOpener==physical)
+        {
+            if (!down)
+            {
+                releaseOpener=0;
+                var source=overlay;
+                if (source?.Menu.OnRelease==true) Dispatcher.BeginInvoke(new Action(source.ReleaseOpener));
+                // Let Windows clear the key state for a registered key-down.
+                if (registeredPress) { registeredPress=false; return false; }
+            }
+            return true;
+        }
+        if (!down || busy || paused || editor!=null || overlay!=null || opening || releaseOpener!=0) return false;
+        var deck=library.BoundTo(code,Modifiers);
+        if (deck==null) return false;
+        if (!deck.Menu.Open.Mouse)
+        {
+            // A registered shortcut grants foreground activation rights. Only
+            // intercept down here for bare modifiers or non-activating menus.
+            if (!deck.Menu.OnRelease || !deck.Menu.KeepTarget) return false;
+        }
+        modifierArmed=null;
+        releaseOpener=physical;
+        opening=true;
+        Dispatcher.BeginInvoke(new Action(()=>{
+            opening=false;
+            if (!paused && (releaseOpener==physical || !deck.Menu.OnRelease)) ShowDeck(deck.Menu,false);
+        }));
+        return true;
+    }
+
     IntPtr KeyboardInput(int code,IntPtr message,IntPtr data)
     {
         if (code>=0)
         {
-            int vk=Binding.Normalize(Marshal.ReadInt32(data));
+            int physical=Marshal.ReadInt32(data), vk=Binding.Normalize(physical);
             bool down=message.ToInt32() is 0x100 or 0x104;
             if (Marshal.ReadInt32(data,16)==InputTag)
             {
@@ -174,10 +237,12 @@ sealed class App : Application
                 return CallNextHookEx(keyboardHook,code,message,data);
             }
             if (busy && vk==27 && down) { cancelDelivery=true; return new IntPtr(1); }
+            if (OpenerEvent(physical,vk,down)) return new IntPtr(1);
             var active=overlay;
             if (active!=null && active.Capturing && active.KeepFocus)
             {
-                int mods=ControlModifiers;
+                var profile=active.Menu;
+                int mods=ControlModifiers & ~(profile.OnRelease ? profile.Open.Mods : 0);
                 if (down && heldControls.ContainsKey(vk)) return new IntPtr(1);
                 if (down && (vk==27 || Array.Exists(profile.Controls(),b=>!b.Mouse && b.Matches(vk,mods))))
                 {
@@ -197,20 +262,20 @@ sealed class App : Application
                     return new IntPtr(1);
                 }
             }
-            else if (!busy && profile.Open.Modifier && editor==null && (Marshal.ReadInt32(data,8)&0x10)==0)
+            else if (!busy && !paused && editor==null && (Marshal.ReadInt32(data,8)&0x10)==0)
             {
-                if (vk!=profile.Open.Code) modifierArmed=false;
-                else if (down)
+                if (down)
                 {
-                    if (!Down(vk)) modifierArmed=Modifiers==0;
+                    if (!Down(vk)) modifierArmed=vk is 16 or 17 or 18 && Modifiers==0 ? library.BoundTo(vk,0) : null;
                 }
-                else if (modifierArmed)
+                else if (modifierArmed!=null && modifierArmed.Menu.Open.Code==vk)
                 {
-                    modifierArmed=false;
+                    var profile=modifierArmed.Menu;
+                    modifierArmed=null;
                     var current=overlay;
                     Dispatcher.BeginInvoke(new Action(()=>{
-                        if (current!=null) current.Finish(null,true);
-                        else if (overlay==null && !paused) ShowDeck(profile,false);
+                        if (current?.Menu==profile) current.Finish(null,true);
+                        else if (overlay==null && !paused && !profile.OnRelease) ShowDeck(profile,false);
                     }));
                 }
             }
@@ -247,11 +312,24 @@ sealed class App : Application
     }
     IntPtr Messages(IntPtr hwnd, int msg, IntPtr w, IntPtr l, ref bool handled)
     {
-        if (msg == 0x312 && registered && editor == null)
+        if (msg == 0x312 && registered.TryGetValue(w.ToInt32(),out var deck) && editor == null)
         {
             handled = true;
-            if (overlay != null) overlay.Finish(null,true);
-            else ShowDeck(profile,false);
+            if (!busy && !opening && releaseOpener==0)
+            {
+                if (deck.Menu.OnRelease)
+                {
+                    var key=deck.Menu.Open;
+                    if (overlay==null && !deck.Menu.KeepTarget && Down(key.Code))
+                    {
+                        releaseOpener=key.Code;
+                        registeredPress=true;
+                        ShowDeck(deck.Menu,false);
+                    }
+                }
+                else if (overlay?.Menu==deck.Menu) overlay.Finish(null,true);
+                else if (overlay==null) ShowDeck(deck.Menu,false);
+            }
         }
         return IntPtr.Zero;
     }
@@ -268,29 +346,19 @@ sealed class App : Application
             0x20B or 0x20C => detail == 1 ? 5 : 6, _ => 0
         };
         var active = overlay;
-        if (up && releaseOpener == button) { releaseOpener = 0; return new IntPtr(1); }
+        if (button>=4 && OpenerEvent(button,button,down)) return new IntPtr(1);
         if (active != null && active.Capturing)
         {
             if (msg == 0x200) active.MousePacket(Marshal.ReadInt32(data),Marshal.ReadInt32(data,4),Marshal.ReadInt32(data,16));
             if (down || up)
             {
-                int mods = ControlModifiers;
+                int mods = ControlModifiers & ~(active.Menu.OnRelease ? active.Menu.Open.Mods : 0);
                 if (down) Dispatcher.BeginInvoke(new Action(() => active.ControlPressed(button,mods)));
                 else Dispatcher.BeginInvoke(new Action(() => active.MouseReleased(button,mods)));
             }
             if (msg == 0x20A) Dispatcher.BeginInvoke(new Action(() => {
                 if (active.Capturing) active.Step(detail > 0 ? -1 : 1);
             }));
-            return new IntPtr(1);
-        }
-        if (down && !busy && editor == null && !paused && profile.Open.Mouse && profile.Open.Matches(button,Modifiers))
-        {
-            releaseOpener = button;
-            if (!opening)
-            {
-                opening = true;
-                Dispatcher.BeginInvoke(new Action(() => { opening = false; ShowDeck(profile,false); }));
-            }
             return new IntPtr(1);
         }
         return CallNextHookEx(hook,code,message,data);
@@ -301,12 +369,15 @@ sealed class App : Application
         if (busy || overlay != null || (!test && editor != null)) return;
         var target = GetForegroundWindow();
         if (target == IntPtr.Zero || !Hook()) { Notify("Unable to capture input."); return; }
-        if (!test && (p.Delivery.KeepFocus || p.NeedsLiveInput) && !WatchKeyboard())
+        if (!test && p.KeepTarget && !WatchKeyboard())
         {
-            if (!p.Open.Mouse) Unhook();
+            if (!library.EnabledMenus.Any(d=>d.Menu.Open.Mouse)) Unhook();
             Notify("Unable to capture menu controls.");
             return;
         }
+        // Sibling shortcuts must not intercept navigation or generated key strokes.
+        UnregisterExcept(p);
+        modifierArmed=null;
         Task tail=Task.CompletedTask;
         int queued=0;
         async Task Deliver(Task previous, Overlay source, Entry command, CancellationToken release)
@@ -326,7 +397,7 @@ sealed class App : Application
             busy = true;
             heldControls.Clear();
             overlay = null;
-            if (test || !profile.Open.Mouse) Unhook();
+            if (test || !library.EnabledMenus.Any(d=>d.Menu.Open.Mouse)) Unhook();
             try
             {
                 if (test)
@@ -350,8 +421,10 @@ sealed class App : Application
             }
             finally
             {
-                if (!profile.Open.Modifier) StopWatchingKeyboard();
+                if (test || !library.EnabledMenus.Any(d=>!d.Menu.Open.Mouse && (d.Menu.Open.Modifier || d.Menu.OnRelease)))
+                    StopWatchingKeyboard();
                 busy = false;
+                if (!test && !Arm()) { paused=true; TrayText(); Notify("Shortcut unavailable. Open settings to rebind."); }
             }
         });
         overlay.Live=(entry,release)=>{
@@ -359,7 +432,7 @@ sealed class App : Application
             if (queued>=8) { lastAction.Text="Input queue full. Wait for the previous commands."; return; }
             tail=Deliver(tail,overlay,entry,release);
         };
-        overlay.DeckName = test ? editor.DeckName : library.Current.Name;
+        overlay.DeckName = test ? editor.DeckName : library.Decks.First(d=>d.Menu==p).Name;
         overlay.Present(target);
     }
 }

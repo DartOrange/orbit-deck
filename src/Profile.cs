@@ -78,6 +78,13 @@ public class Entry
     public string Action { get => action ?? "Tap"; set => action=value; }
     public int Interval { get => interval ?? 100; set => interval=value; }
     public bool Continuous => !Folder && Action is "Hold" or "Repeat";
+    public Entry ForRelease()
+    {
+        if (!Continuous) return this;
+        var tap=(Entry)MemberwiseClone();
+        tap.Action="Tap";
+        return tap;
+    }
     public Binding Key { get; set; } = new();
     public List<Entry> Children { get; set; }
     public bool Folder => Children != null;
@@ -87,7 +94,8 @@ public class Entry
         var mode=Display=="Default" ? p.Display : Display;
         return Folder && mode=="Key only" ? "Icon + name" : mode;
     }
-    public bool OnHover(Profile p) => !Continuous && (Trigger == "Default" ? Folder ? p.OpenFolder : p.Execute : Trigger) == "Hover";
+    public bool OnHover(Profile p) => !Continuous && (Folder || !p.OnRelease) &&
+        (Trigger == "Default" ? Folder ? p.OpenFolder : p.Execute : Trigger) == "Hover";
     public int Delay(Profile p) => Dwell == 0 ? p.Dwell : Dwell;
 }
 
@@ -131,8 +139,14 @@ public class Profile
     public DeliverySettings Delivery { get => delivery ??= new(); set => delivery=value; }
     public static bool IsColor(string color) => color?.Length==7 && color[0]=='#' && color.Skip(1).All(Uri.IsHexDigit);
     public const int Capacity = 12;
+    public bool OnRelease { get; set; }
     public bool StayOpen { get; set; }
-    public bool NeedsLiveInput => StayOpen || AllItems(Items).Any(e=>e.Continuous);
+    public bool NeedsLiveInput => !OnRelease && (StayOpen || AllItems(Items).Any(e=>e.Continuous));
+    // Hook-only openers do not grant Windows foreground activation rights.
+    public bool KeepTarget => Delivery.KeepFocus || NeedsLiveInput || (OnRelease && (Open.Mouse || Open.Modifier));
+    public int GridColumns { get; set; } // Zero keeps the original automatic layout.
+    int? gridGap;
+    public int GridGap { get => gridGap ?? 8; set => gridGap=value; }
     public static IEnumerable<Entry> AllItems(List<Entry> entries)
     {
         foreach (var item in entries)
@@ -198,6 +212,7 @@ public class Profile
             && Delivery.Delay is >= 0 and <= 600 && Delivery.Hold is >= 40 and <= 500
             && Delivery.Lead is >= 0 and <= 150, "Invalid wheel or delivery settings.");
         Require(Shapes.Contains(Shape) && Cursors.Contains(Cursor) && IsColor(Accent)
+            && GridColumns is >= 0 and <= Capacity && GridGap is >= 0 and <= 32
             && Styles.Contains(Display) && Modes.Contains(OpenFolder) && Modes.Contains(Execute)
             && Scale >= 60 && Scale <= 160 && Shade >= 0 && Shade <= 90 && Dwell >= 150 && Dwell <= 1500,
             "Invalid appearance or timing.");
@@ -240,6 +255,7 @@ public class Profile
 
 public class NamedMenu
 {
+    public bool? Enabled { get; set; }
     public string Name { get; set; } = "Default";
     public Profile Menu { get; set; } = Profile.Sample();
 }
@@ -248,9 +264,18 @@ public class DeckLibrary
 {
     List<string> palette;
     public List<string> Palette { get => palette ??= new(); set => palette=value; }
+    // Retain the original JSON index for editor selection, independent of enabled openers.
     public int Active { get; set; }
-    public List<NamedMenu> Decks { get; set; } = new() { new NamedMenu() };
+    public List<NamedMenu> Decks { get; set; } = new() { new NamedMenu { Enabled=true } };
     public NamedMenu Current => Decks[Active];
+    [System.Runtime.Serialization.IgnoreDataMember]
+    public IEnumerable<NamedMenu> EnabledMenus => Decks.Where(d=>d.Enabled==true);
+    public NamedMenu BoundTo(int code,int mods) => EnabledMenus.FirstOrDefault(d=>d.Menu.Open.Matches(code,mods));
+    public void Add(string name,Profile menu)
+    {
+        var open=menu.Open;
+        Decks.Add(new NamedMenu { Name=name, Menu=menu, Enabled=BoundTo(open.Code,open.Mods)==null });
+    }
     public static T Copy<T>(T source)
     {
         var serializer = new DataContractJsonSerializer(typeof(T));
@@ -264,12 +289,18 @@ public class DeckLibrary
         if (Decks == null || Active < 0 || Active >= Decks.Count) throw new InvalidDataException("Choose an active menu.");
         if (!Palette.All(Profile.IsColor)) throw new InvalidDataException("Invalid palette.");
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var bindings = new Dictionary<(int,int),string>();
         foreach (var deck in Decks)
         {
             if (deck?.Menu == null || string.IsNullOrWhiteSpace(deck.Name) || deck.Name.Length>28 || !names.Add(deck.Name.Trim()))
                 throw new InvalidDataException("Give every menu a unique name.");
             try { deck.Menu.Validate(); }
             catch (InvalidDataException ex) { throw new InvalidDataException(deck.Name+": "+ex.Message); }
+            if (deck.Enabled!=true) continue;
+            var key=deck.Menu.Open;
+            if (bindings.TryGetValue((key.Code,key.Mods),out var other))
+                throw new InvalidDataException($"{key} is active for both {other} and {deck.Name}. Change an opener or disable one menu.");
+            bindings.Add((key.Code,key.Mods),deck.Name);
         }
     }
     static DataContractJsonSerializer Serializer() => new(typeof(DeckLibrary));
@@ -292,7 +323,11 @@ public class DeckLibrary
                 if (item.Folder) ReserveEscape(item.Children);
                 else if (item.Key.Keys().Contains(27)) item.Key=new Binding();
         }
-        foreach (var menu in library.Decks) ReserveEscape(menu.Menu.Items);
+        foreach (var menu in library.Decks)
+        {
+            menu.Enabled ??= menu==library.Current;
+            ReserveEscape(menu.Menu.Items);
+        }
         library.Validate();
         return library;
     }
