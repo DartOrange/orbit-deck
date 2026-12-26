@@ -1,0 +1,505 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Shapes;
+using static OrbitDeck.DeckFace;
+
+namespace OrbitDeck;
+
+partial class Editor : Window
+{
+    readonly DeckLibrary library;
+    Profile draft => library.Current.Menu;
+    public string DeckName => library.Current.Name;
+    readonly Action<DeckLibrary> save;
+    readonly Action<Profile> test;
+    readonly Stack<Entry> path = new();
+    List<Entry> Items => path.Count == 0 ? draft.Items : path.Peek().Children;
+    Entry editing;
+    int tab;
+    Button recorder;
+    Action<Binding> captured;
+    bool allowMouse;
+    Binding chord;
+    string originalText;
+
+    public Editor(DeckLibrary menus, Action<DeckLibrary> commit, Action<Profile> rehearse)
+    {
+        InitializeComponent();
+        library = menus;
+        save = commit;
+        test = rehearse;
+        Height = Math.Min(Height,SystemParameters.WorkArea.Height-12);
+        Width = Math.Min(Width,SystemParameters.WorkArea.Width-12);
+        Preview.MouseMove += (_,e) => Highlight(Preview.Hit(e.GetPosition(Preview)));
+        Preview.MouseLeave += (_,_) => Highlight(Items.IndexOf(editing));
+        Preview.MouseLeftButtonUp += (_,e) => {
+            int i = Preview.Hit(e.GetPosition(Preview));
+            if (i >= 0) Edit(Items[i]);
+        };
+        PreviewKeyDown += RecordKey;
+        PreviewKeyUp += ReleaseKey;
+        PreviewMouseDown += RecordMouse;
+        Deactivated += (_,_) => StopRecording();
+        Refresh();
+    }
+    void UpdateStatus(string message = null, bool error = false)
+    {
+        Status.Text = message ?? (DeckName + "   ·   " + draft.Open + "       /       Close settings to enable the shortcut.");
+        Status.Foreground = Ink(error ? "#FF9BAC" : "#B6B9D3");
+    }
+    void Highlight(int i)
+    {
+        Preview.Selected = i;
+        Preview.InvalidateVisual();
+        if (i < 0) PreviewHint.Text = "Select an item to edit it   ·   Test overlay to practice";
+        else
+        {
+            var entry = Items[i];
+            PreviewHint.Text = entry.Name+"   ·   "+entry.Caption+
+                (draft.Descriptions && entry.Hint != "" ? "   —   "+entry.Hint : "");
+        }
+    }
+    static TextBlock Text(string s, double size = 14, string color = "#F0EFFC") =>
+        new() { Text=s, FontSize=size, VerticalAlignment=VerticalAlignment.Center, Foreground=Ink(color),
+            TextTrimming=TextTrimming.CharacterEllipsis };
+    static Button Btn(object content, Action action, bool active = false)
+    {
+        var button = new Button { Content=content };
+        if (active)
+        {
+            button.Foreground=Ink("#CEBFFF");
+            button.Background=Ink("#373052");
+            button.BorderBrush=Ink("#7662B1");
+        }
+        button.Click += (_,_) => action();
+        return button;
+    }
+    static Viewbox Glyph(string name, string color, double size = 21)
+    {
+        var canvas = new Canvas { Width=24, Height=24 };
+        canvas.Children.Add(new Path { Data=Icons.Paths[name], Stroke=Ink(color), StrokeThickness=1.9,
+            StrokeLineJoin=PenLineJoin.Round, StrokeStartLineCap=PenLineCap.Round, StrokeEndLineCap=PenLineCap.Round });
+        return new Viewbox { Width=size, Height=size, Child=canvas };
+    }
+    void Refresh()
+    {
+        StopRecording();
+        TitleArea.Children.Clear();
+        Panel.Children.Clear();
+        Actions.Children.Clear();
+        Tabs.Children.Clear();
+        Scroller.ScrollToTop();
+        string[] titles = { "Commands", "Appearance", "Controls", "Menus" };
+        for (int i=0;i<titles.Length;i++)
+        {
+            int index = i;
+            var button = Btn(titles[i],()=>{ tab=index; editing=null; Refresh(); },i==tab);
+            if (i!=tab) button.Background=button.BorderBrush=Brushes.Transparent;
+            Tabs.Children.Add(button);
+        }
+        Preview.StyleSet = draft;
+        Preview.Level = path.Count == 0 ? "Main menu" : path.Peek().Name;
+        Preview.Items = Items;
+        PreviewTitle.Text = DeckName + "    /    " + draft.Shape;
+        Highlight(Items.IndexOf(editing));
+        UpdateStatus();
+        if (tab==3) Menus();
+        else if (tab==1) Appearance();
+        else if (tab==2) Controls();
+        else if (editing != null) Details(editing);
+        else MenuList();
+    }
+    void Header(string name, string detail, Action back = null)
+    {
+        var row = new DockPanel { Margin=new Thickness(0,0,0,14) };
+        if (back != null)
+        {
+            var button = Btn("‹",back);
+            button.FontSize=22;
+            button.Padding=new Thickness(11,1,11,4);
+            button.Margin=new Thickness(0,0,12,0);
+            row.Children.Add(button);
+        }
+        var header = Text(name,21);
+        header.FontWeight=FontWeights.SemiBold;
+        var block = new StackPanel();
+        block.Children.Add(header);
+        block.Children.Add(Text(detail,13,"#9EA3C2"));
+        row.Children.Add(block);
+        TitleArea.Children.Add(row);
+    }
+    void Edit(Entry entry)
+    {
+        tab=0;
+        editing=entry;
+        Refresh();
+    }
+    void MenuList()
+    {
+        Header(Preview.Level,Items.Count+" / 12 items    ·    Select to edit or open a folder",
+            path.Count==0 ? null : () => { path.Pop(); Refresh(); });
+        foreach (var entry in Items)
+        {
+            var row = new DockPanel();
+            var tile = new Border { Child=Glyph(entry.Icon,entry.Tint=="" ? draft.Accent : entry.Tint),
+                Width=34, Height=34, Background=Ink(entry.Background=="" ? "#323149" : entry.Background), CornerRadius=new CornerRadius(7),
+                Margin=new Thickness(0,0,11,0) };
+            row.Children.Add(tile);
+            var badge = new Border { Child=Text(entry.Caption,13,entry.Folder ? "#80E4D0" : "#CBCBE6"),
+                Background=Ink("#1A1B2A"), CornerRadius=new CornerRadius(5),
+                Padding=new Thickness(9,3,9,4), VerticalAlignment=VerticalAlignment.Center };
+            DockPanel.SetDock(badge,Dock.Right);
+            row.Children.Add(badge);
+            row.Children.Add(Text(entry.Name,15));
+            var open = Btn(row,() => {
+                if (entry.Folder) { path.Push(entry); Refresh(); }
+                else Edit(entry);
+            });
+            open.HorizontalContentAlignment=HorizontalAlignment.Stretch;
+            open.Padding=new Thickness(8,6,11,6);
+            open.MouseEnter += (_,_) => Highlight(Items.IndexOf(entry));
+            open.MouseLeave += (_,_) => Highlight(-1);
+            var container = new DockPanel { Margin=new Thickness(0,0,0,6) };
+            if (entry.Folder)
+            {
+                var edit = Btn("⋯",()=>Edit(entry));
+                edit.ToolTip="Edit folder";
+                edit.Margin=new Thickness(5,0,0,0);
+                DockPanel.SetDock(edit,Dock.Right);
+                container.Children.Add(edit);
+            }
+            container.Children.Add(open);
+            Panel.Children.Add(container);
+        }
+        if (Items.Count == 0) Panel.Children.Add(Text("This folder is empty. Add its first command below.",14,"#BCBBD6"));
+        var bar = new System.Windows.Controls.Primitives.UniformGrid { Rows=1 };
+        var add = Btn("＋   Command",()=>Add(false),true);
+        add.Margin=new Thickness(0,0,5,0);
+        var folder = Btn("＋   Folder",()=>Add(true));
+        folder.Margin=new Thickness(5,0,0,0);
+        add.IsEnabled=Items.Count<Profile.Capacity;
+        folder.IsEnabled=add.IsEnabled && path.Count<9;
+        bar.Children.Add(add);
+        bar.Children.Add(folder);
+        Actions.Children.Add(bar);
+    }
+    void SelectMenu(int index)
+    {
+        library.Active = index;
+        path.Clear();
+        editing = null;
+        Refresh();
+    }
+    void AddMenu(bool duplicate)
+    {
+        string stem = duplicate ? DeckName.Substring(0,Math.Min(18,DeckName.Length)) + " copy" : "New menu";
+        string name = stem;
+        int count = 2;
+        while (library.Decks.Any(d => string.Equals(d.Name.Trim(),name,StringComparison.OrdinalIgnoreCase)))
+            name = stem+" "+count++;
+        var menu = duplicate ? draft.Clone() : new Profile();
+        library.Decks.Add(new NamedMenu { Name=name, Menu=menu });
+        SelectMenu(library.Decks.Count-1);
+        if (!duplicate) { tab=0; Refresh(); }
+        UpdateStatus(duplicate ? "Copy created. Edit the name, then choose Commands." :
+            "Add a command, then rename this menu under Menus.");
+    }
+    void Menus()
+    {
+        Header("Menus","Select a menu to edit. Save to make it active.");
+        Input("Selected menu name",DeckName,28,value=>{
+            library.Current.Name=value;
+            PreviewTitle.Text=value+"    /    "+draft.Shape;
+            UpdateStatus();
+        });
+        Caption("Available menus");
+        foreach (var slot in library.Decks)
+        {
+            var row = new DockPanel();
+            var badge = Text(slot.Menu.Open.ToString(),13,"#BBB9DE");
+            DockPanel.SetDock(badge,Dock.Right);
+            row.Children.Add(badge);
+            bool selected=slot==library.Current;
+            var name=Text((selected ? "●   " : "○   ")+slot.Name,15,selected ? "#D4C8FF" : "#EDF0FF");
+            row.Children.Add(name);
+            if (selected)
+            {
+                var box = Panel.Children.OfType<TextBox>().First();
+                box.TextChanged += (_,_)=>name.Text="●   "+slot.Name;
+            }
+            var button=Btn(row,()=>SelectMenu(library.Decks.IndexOf(slot)),selected);
+            button.Margin=new Thickness(0,0,0,6);
+            button.HorizontalContentAlignment=HorizontalAlignment.Stretch;
+            Panel.Children.Add(button);
+        }
+        var note=Text("Each menu keeps its own shortcuts, commands and appearance. Use Switch menu in the tray to change menus without opening settings.",13,"#AFB3D1");
+        note.TextWrapping=TextWrapping.Wrap;
+        note.Margin=new Thickness(0,12,0,0);
+        Panel.Children.Add(note);
+        var bar = new System.Windows.Controls.Primitives.UniformGrid { Rows=1 };
+        var remove=Btn("Delete",()=>{
+            if (MessageBox.Show(this,"Delete “"+DeckName+"” and all its commands?","Delete menu",
+                MessageBoxButton.YesNo,MessageBoxImage.Warning)!=MessageBoxResult.Yes) return;
+            library.Decks.RemoveAt(library.Active);
+            SelectMenu(Math.Max(0,library.Active-1));
+        });
+        remove.Foreground=Ink("#FF9CB2");
+        remove.IsEnabled=library.Decks.Count>1;
+        var copy=Btn("Duplicate",()=>AddMenu(true));
+        copy.Margin=new Thickness(6,0,6,0);
+        bar.Children.Add(remove);
+        bar.Children.Add(copy);
+        bar.Children.Add(Btn("＋   New",()=>AddMenu(false),true));
+        Actions.Children.Add(bar);
+    }
+    void Add(bool folder)
+    {
+        Entry entry = folder ? new Entry { Name="New folder", Icon="Folder", Children=new() } : new();
+        Items.Add(entry);
+        Edit(entry);
+    }
+    void Caption(string name)
+    {
+        var text = Text(name,13,"#BEC1DA");
+        text.Margin=new Thickness(0,9,0,6);
+        Panel.Children.Add(text);
+    }
+    void Input(string label,string current,int length,Action<string> change)
+    {
+        Caption(label);
+        var box = new TextBox { Text=current, MaxLength=length };
+        box.TextChanged += (_,_) => { change(box.Text); Highlight(Items.IndexOf(editing)); };
+        Panel.Children.Add(box);
+    }
+    void Choice(string label,IEnumerable<string> options, string current,Action<string> set)
+    {
+        Caption(label);
+        var wrap = new WrapPanel();
+        foreach (var option in options)
+        {
+            var button=Btn(option,()=>{ set(option); Rebuild(); },option==current);
+            button.Margin=new Thickness(0,0,5,4);
+            button.Padding=new Thickness(10,7,10,7);
+            button.FontSize=13;
+            wrap.Children.Add(button);
+        }
+        Panel.Children.Add(wrap);
+    }
+    void Rebuild()
+    {
+        double offset = Scroller.VerticalOffset;
+        Refresh();
+        Scroller.ScrollToVerticalOffset(offset);
+    }
+    void Palette(string label,string selected,Action<string> set,bool inherit)
+    {
+        Caption(label);
+        var wrap = new WrapPanel();
+        if (inherit) wrap.Children.Add(Btn("Auto",()=>{ set(""); Rebuild(); },selected==""));
+        foreach (string color in Profile.Colors)
+        {
+            var sample = new Ellipse { Width=18, Height=18, Fill=Ink(color) };
+            var button = Btn(sample,()=>{ set(color); Rebuild(); },selected==color);
+            button.Margin=new Thickness(5,0,0,0);
+            button.Padding=new Thickness(6);
+            button.ToolTip=color;
+            if (selected==color) button.BorderBrush=Brushes.White;
+            wrap.Children.Add(button);
+        }
+        Panel.Children.Add(wrap);
+    }
+    void Details(Entry e)
+    {
+        Header(e.Folder ? "Edit folder" : "Edit command",Preview.Level + "    /    Item " + (Items.IndexOf(e)+1),
+            ()=> Edit(null));
+        Input("Name",e.Name,32,value=>e.Name=value);
+        if (!e.Folder) Record("Send shortcut",e.Key,value=>e.Key=value,false);
+        Input("Tooltip description",e.Hint,120,value=>e.Hint=value);
+        Caption("Icon");
+        var icons = new WrapPanel();
+        foreach (var name in Icons.Paths.Keys)
+        {
+            var button = Btn(Glyph(name,e.Tint=="" ? draft.Accent : e.Tint,19),()=>{ e.Icon=name; Rebuild(); },name==e.Icon);
+            button.Padding=new Thickness(7);
+            button.Margin=new Thickness(0,0,4,4);
+            button.ToolTip=name;
+            icons.Children.Add(button);
+        }
+        Panel.Children.Add(icons);
+        Palette("Icon color",e.Tint,value=>e.Tint=value,true);
+        Palette("Item background",e.Background,value=>e.Background=value,true);
+        if (e.Background != "")
+            Range("Color intensity",0,100,5,e.Opacity,"%",v=>{ e.Opacity=v; Preview.InvalidateVisual(); });
+        Choice("Display",new[]{"Default"}.Concat(Profile.Styles),e.Display,value=>e.Display=value);
+        Choice(e.Folder ? "Enter folder" : "Run command",new[]{"Default","Click","Hover"},e.Trigger,value=>e.Trigger=value);
+        var bar = new DockPanel();
+        void Move(int step)
+        {
+            int index=Items.IndexOf(e);
+            Items.Remove(e);
+            Items.Insert(index+step,e);
+            Refresh();
+        }
+        var up = Btn("↑",()=>Move(-1));
+        var down = Btn("↓",()=>Move(1));
+        up.IsEnabled=Items.IndexOf(e)>0;
+        down.IsEnabled=Items.IndexOf(e)<Items.Count-1;
+        up.ToolTip="Move earlier";
+        down.ToolTip="Move later";
+        down.Margin=new Thickness(5,0,8,0);
+        var remove=Btn("Delete",()=>{
+            if (e.Folder && e.Children.Count>0 && MessageBox.Show(this,"Delete this folder and all its commands?",
+                "Delete folder",MessageBoxButton.YesNo,MessageBoxImage.Warning)!=MessageBoxResult.Yes) return;
+            Items.Remove(e);
+            Edit(null);
+        });
+        remove.Foreground=Ink("#FF9CB2");
+        var done = Btn(e.Folder ? "Open folder  ›" : "Done",()=>{
+            if (e.Folder) path.Push(e);
+            Edit(null);
+        },true);
+        done.Margin=new Thickness(10,0,0,0);
+        foreach (var b in new[]{up,down,remove,done}) bar.Children.Add(b);
+        Actions.Children.Add(bar);
+    }
+
+    void Range(string label,int min,int max,int step,int current,string suffix,Action<int> set)
+    {
+        var row = new DockPanel { Margin=new Thickness(0,12,5,3) };
+        var value = Text(current+suffix,14,"#C3B6FF");
+        DockPanel.SetDock(value,Dock.Right);
+        row.Children.Add(value);
+        row.Children.Add(Text(label,13,"#BEC1DA"));
+        Panel.Children.Add(row);
+        var slider = new Slider { Minimum=min, Maximum=max, Value=current, TickFrequency=step,
+            IsSnapToTickEnabled=true, IsMoveToPointEnabled=true };
+        slider.ValueChanged += (_,_) => { set((int)slider.Value); value.Text=(int)slider.Value+suffix; };
+        Panel.Children.Add(slider);
+    }
+    void Appearance()
+    {
+        Header("Appearance","Choose a layout and adjust the overlay.");
+        Choice("Layout",Profile.Shapes,draft.Shape,v=>draft.Shape=v);
+        Choice("Item display",Profile.Styles,draft.Display,v=>draft.Display=v);
+        Palette("Accent",draft.Accent,v=>draft.Accent=v,false);
+        Choice("Pointer",Profile.Cursors,draft.Cursor,v=>draft.Cursor=v);
+        Choice("Tooltip descriptions",new[]{"Show","Hide"},draft.Descriptions ? "Show" : "Hide",v=>draft.Descriptions=v=="Show");
+        Range("Overlay size",60,160,5,draft.Scale,"%",v=>draft.Scale=v);
+        Range("Background dimming",0,90,5,draft.Shade,"%",v=>draft.Shade=v);
+    }
+    void Controls()
+    {
+        Header("Controls","Select a binding, then press a key or mouse button.");
+        Record("Open / close overlay",draft.Open,v=>draft.Open=v);
+        Record("Previous item",draft.Previous,v=>draft.Previous=v);
+        Record("Next item",draft.Next,v=>draft.Next=v);
+        Record("Select",draft.Choose,v=>draft.Choose=v);
+        Record("Go back",draft.Back,v=>draft.Back=v);
+        Choice("Enter folders",Profile.Modes,draft.OpenFolder,v=>draft.OpenFolder=v);
+        Choice("Run commands",Profile.Modes,draft.Execute,v=>draft.Execute=v);
+        Range("Hover delay",150,1500,50,draft.Dwell," ms",v=>draft.Dwell=v);
+        var tip=Text("Esc always closes. Scroll to navigate, left-click to select and right-click to go back.",13,"#B2B5D2");
+        tip.TextWrapping=TextWrapping.Wrap;
+        tip.Margin=new Thickness(0,12,0,0);
+        Panel.Children.Add(tip);
+    }
+
+    void Record(string label,Binding current,Action<Binding> set,bool mouse=true)
+    {
+        var row=new DockPanel { Margin=new Thickness(0,6,0,0) };
+        Button b=null;
+        b=Btn(current.ToString(),()=>{
+            StopRecording();
+            recorder=b;
+            originalText=(string)b.Content;
+            b.Content="Listening…";
+            captured=set;
+            allowMouse=mouse;
+            UpdateStatus(mouse ? "Press a key, middle or side button. Esc cancels." : "Hold up to 8 keys together, then release. Click away to cancel.");
+        },true);
+        b.MinWidth=134;
+        b.MaxWidth=260;
+        DockPanel.SetDock(b,Dock.Right);
+        row.Children.Add(b);
+        row.Children.Add(Text(label));
+        Panel.Children.Add(row);
+    }
+    void StopRecording()
+    {
+        if (recorder==null) return;
+        recorder.Content=originalText;
+        recorder=null;
+        chord=null;
+        UpdateStatus();
+    }
+    void Accept(int vk)
+    {
+        var b=new Binding(vk,(int)Keyboard.Modifiers & 7);
+        if (!b.Valid(allowMouse)) return;
+        StopRecording();
+        captured(b);
+        Rebuild();
+    }
+    void RecordKey(object sender,KeyEventArgs e)
+    {
+        if (recorder==null) return;
+        e.Handled=true;
+        if (e.IsRepeat) return;
+        int vk=Native.Virtual(e);
+        if (allowMouse)
+        {
+            if (vk==27) StopRecording();
+            else Accept(vk);
+            return;
+        }
+        ExtendChord(vk,(int)Keyboard.Modifiers & 7);
+    }
+    void ExtendChord(int vk,int mods)
+    {
+        var next=new Binding(vk,mods);
+        if (!next.Valid(false)) return;
+        if (chord==null) chord=next;
+        else if (!chord.Keys().Contains(vk) && chord.Extra.Count<7)
+        {
+            chord.Extra.Add(vk);
+            chord.Mods |= next.Mods;
+        }
+        recorder.Content=chord.ToString();
+    }
+    void ReleaseKey(object sender,KeyEventArgs e)
+    {
+        if (chord==null || !chord.Keys().Contains(Native.Virtual(e))) return;
+        e.Handled=true;
+        if (chord.Keys().Any(Native.Down)) return;
+        var result=chord;
+        StopRecording();
+        captured(result);
+        Rebuild();
+    }
+    void RecordMouse(object sender,MouseButtonEventArgs e)
+    {
+        if (recorder==null) return;
+        int code=e.ChangedButton switch { MouseButton.Middle=>4, MouseButton.XButton1=>5, MouseButton.XButton2=>6, _=>0 };
+        if (code==0 || !allowMouse) { StopRecording(); return; }
+        e.Handled=true;
+        Accept(code);
+    }
+    void CancelClick(object sender,RoutedEventArgs e) => Close();
+    void SaveClick(object sender,RoutedEventArgs e)
+    {
+        try { save(library); Close(); }
+        catch (Exception ex) { UpdateStatus(ex.Message,true); }
+    }
+    void TestClick(object sender,RoutedEventArgs e)
+    {
+        try { draft.Validate(); test(draft); }
+        catch (Exception ex) { UpdateStatus(ex.Message,true); }
+    }
+    public void Rehearsed(Entry entry) => UpdateStatus(entry==null ? "Test closed. No keys sent." :
+        "Test selected: "+entry.Name+"   ·   "+entry.Caption+"   ·   Nothing sent.");
+}
