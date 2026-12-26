@@ -27,7 +27,7 @@ public class Binding
         var name = Code switch {
             0 => "Not set", 16 => "Shift", 17 => "Ctrl", 18 => "Alt",
             4 => "Middle", 5 => "Mouse 4", 6 => "Mouse 5", 13 => "Enter", 27 => "Esc",
-            33 => "PgUp", 34 => "PgDn", 8 => "Backspace", 32 => "Space",
+            20 => "Caps", 33 => "PgUp", 34 => "PgDn", 8 => "Backspace", 32 => "Space",
             >= 48 and <= 57 => ((char)Code).ToString(),
             _ => KeyInterop.KeyFromVirtualKey(Code).ToString()
         };
@@ -71,6 +71,13 @@ public class Entry
     public string Display { get; set; } = "Default";
     public string Trigger { get; set; } = "Default";
     public int Dwell { get; set; }
+    public bool CanvasFolder { get; set; }
+    public CanvasTile Tile { get; set; }
+    string action;
+    int? interval;
+    public string Action { get => action ?? "Tap"; set => action=value; }
+    public int Interval { get => interval ?? 100; set => interval=value; }
+    public bool Continuous => !Folder && Action is "Hold" or "Repeat";
     public Binding Key { get; set; } = new();
     public List<Entry> Children { get; set; }
     public bool Folder => Children != null;
@@ -80,7 +87,7 @@ public class Entry
         var mode=Display=="Default" ? p.Display : Display;
         return Folder && mode=="Key only" ? "Icon + name" : mode;
     }
-    public bool OnHover(Profile p) => (Trigger == "Default" ? Folder ? p.OpenFolder : p.Execute : Trigger) == "Hover";
+    public bool OnHover(Profile p) => !Continuous && (Trigger == "Default" ? Folder ? p.OpenFolder : p.Execute : Trigger) == "Hover";
     public int Delay(Profile p) => Dwell == 0 ? p.Dwell : Dwell;
 }
 
@@ -124,10 +131,22 @@ public class Profile
     public DeliverySettings Delivery { get => delivery ??= new(); set => delivery=value; }
     public static bool IsColor(string color) => color?.Length==7 && color[0]=='#' && color.Skip(1).All(Uri.IsHexDigit);
     public const int Capacity = 12;
+    public bool StayOpen { get; set; }
+    public bool NeedsLiveInput => StayOpen || AllItems(Items).Any(e=>e.Continuous);
+    public static IEnumerable<Entry> AllItems(List<Entry> entries)
+    {
+        foreach (var item in entries)
+        {
+            yield return item;
+            if (item.Folder) foreach (var child in AllItems(item.Children)) yield return child;
+        }
+    }
+    public bool RequiresCanvas => Items.Count>Capacity || AllItems(Items).Any(e=>!e.CanvasFolder && e.Children?.Count>Capacity);
+    public static readonly string[] Actions = { "Tap", "Double tap", "Hold", "Repeat" };
     public static readonly string[] Colors = { "#AD98FF", "#55E2C1", "#6BB9FF", "#FFBA72", "#FF82AC", "#D3EA72", "#E52845", "#FFFFFF" };
     public static readonly string[] Styles = { "Icon + key", "Icon only", "Key only", "Icon + name", "Name + key" };
     public static readonly string[] Modes = { "Click", "Hover" };
-    public static readonly string[] Shapes = { "Wheel", "Grid", "Stack" };
+    public static readonly string[] Shapes = { "Wheel", "Grid", "Stack", "Canvas" };
     public static readonly string[] Cursors = { "Dot", "Crosshair", "Arrow", "Hidden" };
     public string Shape { get; set; } = "Wheel";
     public string Cursor { get; set; } = "Dot";
@@ -186,10 +205,11 @@ public class Profile
         Require(bindings.All(b => b != null && b.Valid(true) && b.Code != 27 && b.Extra?.Count == 0)
             && bindings.Select(b => (b.Code, b.Mods)).Distinct().Count() == bindings.Length,
             "Choose distinct controls. Escape is reserved for closing the menu.");
-        void Check(List<Entry> entries, int depth)
+        void Check(List<Entry> entries, int depth, bool canvas)
         {
-            Require(entries != null && entries.Count > 0 && entries.Count <= Capacity && depth <= 10,
-                "Each level needs 1–12 items. You can nest up to 10 levels.");
+            int limit=canvas ? CanvasTile.Limit : Capacity;
+            Require(entries != null && entries.Count > 0 && entries.Count <= limit && depth <= 10,
+                $"Each level needs 1–{limit} items. You can nest up to 10 levels.");
             foreach (var e in entries)
             {
                 Require(e != null && !string.IsNullOrWhiteSpace(e.Name) && e.Name.Length <= 32 &&
@@ -199,7 +219,10 @@ public class Profile
                     && (e.Dwell == 0 || e.Dwell is >= 50 and <= 3000)
                     && (e.Display == "Default" || Styles.Contains(e.Display))
                     && (e.Trigger == "Default" || Modes.Contains(e.Trigger)), "Invalid item style.");
-                if (e.Folder) Check(e.Children, depth + 1);
+                Require(Actions.Contains(e.Action) && e.Interval is >= 40 and <= 1000,
+                    "Invalid command behavior or interval.");
+                Require(e.Tile == null || e.Tile.Valid, "Invalid canvas position, size or shape.");
+                if (e.Folder) Check(e.Children, depth + 1, e.CanvasFolder || Shape=="Canvas");
                 else if (e.Key?.Code == 0) Require(e.Key.Extra?.Count==0 && e.Key.Mods==0,"Invalid empty shortcut.");
                 else Require(e.Key != null && e.Key.Valid(false) && e.Key.Extra != null &&
                     e.Key.Extra.All(vk => !new Binding(vk).Modifier) &&
@@ -207,8 +230,9 @@ public class Profile
                     e.Key.Keys().All(vk => new Binding(vk).Valid(false) && !Open.Matches(vk,e.Key.Mods)),
                     "Set a keyboard shortcut different from the opener for " + e.Name + ".");
             }
+            if (canvas) CanvasTile.ArrangeMissing(entries);
         }
-        Check(Items, 1);
+        Check(Items, 1, Shape=="Canvas");
     }
 
     public Profile Clone() => DeckLibrary.Copy(this);

@@ -29,6 +29,21 @@ using System.Collections.Generic;
 using System.Reflection;
 using System.Threading.Tasks;
 public static class ChordProbe {
+    public static string Perform(Assembly app, object command, string mode) {
+        var events = new List<int>();
+        int checks=0;
+        Func<int[],bool,int> sink = (keys,up) => {
+            foreach (int k in keys) events.Add(up ? -k : k);
+            return keys.Length;
+        };
+        Func<bool> cancel=()=>++checks>100 || (mode=="Hold" && events.Count>=2 && checks>5)
+            || (mode=="Repeat" && events.Count>=8) || (mode=="Cancel" && events.Count>=4);
+        Func<bool> held=()=>false;
+        var method=app.GetType("OrbitDeck.Native").GetMethod("Perform",BindingFlags.Static|BindingFlags.NonPublic);
+        var task=(Task<bool>)method.Invoke(null,new object[]{command,sink,10,5,cancel,held});
+        if (!task.Wait(2000)) throw new Exception("Action did not stop");
+        return string.Join(",",events);
+    }
     public static string Play(Assembly app, object chord, int accepted) {
         var events = new List<int>();
         Func<int[],bool,int> sink = (keys,up) => {
@@ -399,6 +414,127 @@ if ($overlayType.GetField('hover',$flags).GetValue($overlay).IsRunning) {throw '
 $overlay.Finish($null,$false)
 if ($script:selected) {throw 'Expected no command'}
 Write-Output 'Nested navigation, back, selection, hover arming and cancellation passed'
+
+$baseline=$profile
+$profile=[OrbitDeck.Profile]::Sample()
+$profile.Shape='Canvas'
+$profile.StayOpen=$true
+$profile.Validate()
+$profile.Items[0].Key=[OrbitDeck.Binding]::new(71,2)
+$profile.Items[0].Interval=40
+$profile.Items[0].Trigger='Hover'
+foreach ($mode in 'Double tap','Hold','Repeat','Cancel') {
+    $item=$profile.Items[0]
+    $item.Action=if ($mode -eq 'Cancel') {'Double tap'} else {$mode}
+    $events=[ChordProbe]::Perform($assembly,$item,$mode)
+    $expected=if ($mode -in 'Hold','Cancel') {'17,71,-71,-17'} else {'17,71,-71,-17,17,71,-71,-17'}
+    if ($events -ne $expected) {throw "Invalid $mode order: $events"}
+    if ($item.Continuous -and $item.OnHover($profile)) {throw 'Continuous command armed on hover'}
+}
+Write-Output 'Double tap, cancellation between taps, Hold and Repeat cleanup passed'
+$profile.Items[0].Action='Hold'
+$window=New-Overlay
+Assert-Centered $window
+$board=$window.FindName('Face')
+if ($board.Width -ne 960 -or $board.Height -ne 560) {throw 'Canvas dimensions'}
+$window.Step(1)
+$window.ControlPressed(1,0)
+$window.Step(1)
+if (!$board.Pressed -or $board.Selected -ne 0) {throw 'Hold did not lock selection'}
+$window.MouseReleased(2,0)
+if (!$board.Pressed) {throw 'Wrong release ended hold'}
+$window.MouseReleased(1,0)
+if ($board.Pressed -or !$window.Capturing) {throw 'Hold release in pinned menu'}
+$window.Step(1)
+$window.MouseReleased(1,0)
+if (!$window.Capturing -or $board.Selected -ne 1) {throw 'Tap closed pinned menu'}
+$window.Step(1)
+$window.MouseReleased(1,0)
+$window.Step(1)
+$window.MouseReleased(1,0)
+if ($board.Level -ne 'Squad') {throw 'Pinned action reset folder'}
+$window.MouseReleased(2,0)
+$window.MouseReleased(2,0)
+$window.MouseReleased(1,0)
+if (!$window.Capturing -or $board.Level -ne 'Main menu') {throw 'Back closed pinned root'}
+$window.Finish($null,$true)
+$profile.StayOpen=$false
+$window=New-Overlay
+$window.Step(1)
+$window.ControlPressed(13,0)
+$window.MouseReleased(13,0)
+if ($window.Capturing) {throw 'Single-use hold did not close on release'}
+Write-Output 'Pinned navigation, hold capture, release matching and single-use behavior passed'
+$canvasLibrary=[OrbitDeck.DeckLibrary]::new()
+$canvasLibrary.Current.Menu=$profile
+$canvasEditor=[Activator]::CreateInstance($editor.GetType(),@($canvasLibrary,$null,$null))
+$canvasFace=$canvasEditor.FindName('Preview')
+for ($i=0;$i -lt 5;$i++) {
+    $tile=$profile.Items[$i].Tile
+    $tile.Shape=[OrbitDeck.CanvasTile]::Shapes[$i]
+    $center=[Windows.Point]::new(($tile.X+$tile.Width/2),($tile.Y+$tile.Height/2))
+    $corner=[Windows.Point]::new(($tile.X+1),($tile.Y+1))
+    if ($canvasFace.Hit($center) -ne $i -or (($canvasFace.Hit($corner) -eq $i) -ne ($i -eq 1))) {throw "Hit mask: $($tile.Shape)"}
+}
+$edit=$editor.GetType().GetMethod('Edit',$flags)
+$edit.Invoke($canvasEditor,@($profile.Items[0]))
+Save-Layout $canvasEditor.Content 1088 750 'canvas-editor'
+$profile.Items[0].Tile.Move(-999,999)
+$profile.Items[0].Tile.Resize(10000,10)
+if (!$profile.Items[0].Tile.Valid -or $profile.Items[0].Tile.Width -ne 960 -or $profile.Items[0].Tile.Height -ne 32) {throw 'Bounds'}
+$editor.GetType().GetMethod('CancelEdit',$flags).Invoke($canvasEditor,$null)
+if ($profile.Items[0].Tile.Width -ne 144) {throw 'Canvas edit rollback'}
+$editor.GetType().GetMethod('AddKeyboard',$flags).Invoke($canvasEditor,$null)
+$keysMenu=$canvasLibrary.Current.Menu
+$canvasLibrary.Validate()
+if ($keysMenu.Items.Count -ne 56 -or !$keysMenu.StayOpen -or !$keysMenu.RequiresCanvas) {throw 'Keyboard preset'}
+for ($i=0;$i -lt $keysMenu.Items.Count;$i++) {
+    $tile=$keysMenu.Items[$i].Tile
+    if ($canvasFace.Hit([Windows.Point]::new(($tile.X+$tile.Width/2),($tile.Y+$tile.Height/2))) -ne $i) {throw "Unreachable preset key $i"}
+}
+Save-Layout $canvasEditor.Content 1088 750 'canvas-keyboard'
+$edit.Invoke($canvasEditor,@($keysMenu.Items[0]))
+$keysMenu.Items[0].Action='Double tap'
+$editor.GetType().GetMethod('Refresh',$flags).Invoke($canvasEditor,$null)
+Save-Layout $canvasEditor.Content 1088 750 'canvas-key'
+$editor.GetType().GetField('tab',$flags).SetValue($canvasEditor,2)
+$editor.GetType().GetMethod('Refresh',$flags).Invoke($canvasEditor,$null)
+Save-Layout $canvasEditor.Content 1088 750 'canvas-controls'
+try {
+    $canvasLibrary.Save($savePath)
+    $saved=[OrbitDeck.DeckLibrary]::Load($savePath)
+    $copy=$saved.Current.Menu.Clone()
+    $copy.Items[0].Tile.Move(0,0)
+    if ($saved.Current.Menu.Items[0].Tile.X -ne 34 -or !$saved.Current.Menu.StayOpen -or
+        $saved.Decks[0].Menu.Items[0].Interval -ne 40 -or $saved.Decks[0].Menu.Items[0].Action -ne 'Hold') {throw 'Canvas persistence'}
+    $copy.Shape='Grid'
+    try { $copy.Validate(); throw 'Oversized grid accepted' } catch [IO.InvalidDataException] {}
+    $copy.Shape='Canvas'
+    $copy.Items[0].Tile.Width=-1
+    try { $copy.Validate(); throw 'Invalid tile accepted' } catch [IO.InvalidDataException] {}
+} finally { if (Test-Path $savePath) {[IO.File]::Delete($savePath)} }
+Write-Output 'Five canvas masks, bounds, rollback, 56 keyboard keys, persistence and validation passed'
+$profile=[OrbitDeck.Profile]::Sample()
+$profile.StayOpen=$true
+$folderMenus=[OrbitDeck.DeckLibrary]::new()
+$folderMenus.Current.Menu=$profile
+$folderEditor=[Activator]::CreateInstance($editor.GetType(),@($folderMenus,$null,$null))
+$editor.GetType().GetMethod('AddKeyboardFolder',$flags).Invoke($folderEditor,$null)
+$folderMenus.Validate()
+if ($folderEditor.FindName('Preview').Layout -ne 'Canvas' -or $profile.RequiresCanvas) {throw 'Unexpected folder layout'}
+$window=New-Overlay
+$window.Step(-1)
+$window.MouseReleased(1,0)
+$board=$window.FindName('Face')
+if ($window.FindName('Box').Width -lt 880 -or $board.Layout -ne 'Canvas' -or $board.Items.Count -ne 56) {throw 'Wheel to keyboard transition'}
+Assert-Centered $window
+Save-Layout $window.Content 900 800 'canvas-folder'
+$window.MouseReleased(2,0)
+if ($board.Layout -ne 'Wheel' -or $board.Items.Count -ne 9) {throw 'Keyboard to wheel transition'}
+Assert-Centered $window
+$window.Finish($null,$false)
+Write-Output 'Keyboard folder, transition from wheel and return to parent passed'
+$profile=$baseline
 
 # Exercise the actual tray item callbacks without displaying a window or sending input.
 $env:ORBITDECK_TEST_ID=[guid]::NewGuid().ToString()

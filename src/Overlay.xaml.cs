@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Threading;
 using System.Windows;
 using System.Windows.Input;
 using System.Windows.Interop;
@@ -17,16 +18,22 @@ partial class Overlay : Window
     readonly bool rehearsal;
     readonly Stack<Entry> path = new();
     readonly Stopwatch hover = new();
+    readonly Stopwatch flash = new();
     readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromMilliseconds(20) };
     readonly Action<Entry,bool> finished;
     System.Drawing.Point original, anchor;
     Point position;
-    bool ready, closed, moved, keyboard, centered;
+    bool ready, moved, keyboard, centered;
+    volatile bool closed;
+    CancellationTokenSource press;
+    int pressedControl;
+    Entry lastTest;
+    public Action<Entry,CancellationToken> Live;
     int levelStarted;
     int pendingKey, modifierTap, dwell;
     IntPtr handle, originalWindow;
     public bool Capturing => ready && !closed;
-    public bool KeepFocus => !rehearsal && profile.Delivery.KeepFocus;
+    public bool KeepFocus { get; }
     bool OwnsFocus => GetForegroundWindow()==(KeepFocus ? originalWindow : handle);
     public string DeckName { get; set; } = "Default";
     public Overlay(Profile p, bool test, Action<Entry,bool> done)
@@ -40,6 +47,7 @@ partial class Overlay : Window
         Guide.Visibility = p.ShowGuide ? Visibility.Visible : Visibility.Collapsed;
         if (p.ShowHint && p.ShowGuide) Guide.Margin=new Thickness(0,5,0,0);
         rehearsal = test;
+        KeepFocus = !test && (p.Delivery.KeepFocus || p.NeedsLiveInput);
         finished = done;
         Background = new SolidColorBrush(Color.FromArgb((byte)(p.Shade*255/100),5,6,16));
         Pointer.Data = Geometry.Parse(p.Cursor switch {
@@ -54,6 +62,7 @@ partial class Overlay : Window
         PreviewKeyUp += (_,e) => {
             e.Handled = true;
             int vk=Binding.Normalize(Virtual(e));
+            if (EndPress(vk)) { modifierTap=pendingKey=0; return; }
             if (modifierTap!=0 && modifierTap==vk) { modifierTap=0; Navigate(vk,0); }
             if (pendingKey!=0 && pendingKey == vk) { pendingKey = 0; Pick(); }
         };
@@ -100,13 +109,25 @@ partial class Overlay : Window
         // changing hint never shifts the wheel or shrinks the text.
         double margin=profile.ShowHint ? (profile.ShowGuide ? 150 : 110) :
             profile.ShowGuide ? 70 : profile.ShowHeading ? 40 : 0;
-        double available=Math.Min(width,height-2*Math.Min(margin,height/4))-10;
-        Box.Width=Box.Height=Math.Min(Face.Side*profile.Scale/100.0,Math.Max(1,available));
+        double fit=Math.Min((width-10)/Face.BoardWidth,(height-2*Math.Min(margin,height/4)-10)/Face.BoardHeight);
+        double scale=Math.Min(profile.Scale/100.0,Math.Max(.001,fit));
+        Box.Width=Face.BoardWidth*scale;
+        Box.Height=Face.BoardHeight*scale;
     }
 
     void Level()
     {
+        flash.Reset();
+        Face.Pressed=false;
         Face.Items = path.Count == 0 ? profile.Items : path.Peek().Children;
+        bool canvasFolder=path.Count>0 && path.Peek().CanvasFolder;
+        if (Face.CanvasFolder!=canvasFolder)
+        {
+            Face.CanvasFolder=canvasFolder;
+            Face.Resize();
+            Fit(Surface.ActualWidth,Surface.ActualHeight);
+            UpdateLayout();
+        }
         Face.Level = path.Count == 0 ? "Main menu" : path.Peek().Name;
         Heading.Text = (rehearsal ? "TEST   /   " : "") + DeckName + "   /   " + Face.Level;
         Guide.Text = profile.Previous + "  /  " + profile.Next + "   Navigate      " + profile.Choose +
@@ -140,19 +161,19 @@ partial class Overlay : Window
     {
         if (!Capturing || (x == anchor.X && y == anchor.Y)) return;
         var dpi = VisualTreeHelper.GetDpi(this);
-        double ratio = Box.Height / Face.Side * dpi.DpiScaleX;
-        position.X = Math.Max(0, Math.Min(Face.Side,position.X+(x-anchor.X)/ratio));
-        position.Y = Math.Max(0, Math.Min(Face.Side,position.Y+(y-anchor.Y)/ratio));
+        double ratio = Box.Height / Face.BoardHeight * dpi.DpiScaleX;
+        position.X = Math.Max(0, Math.Min(Face.BoardWidth,position.X+(x-anchor.X)/ratio));
+        position.Y = Math.Max(0, Math.Min(Face.BoardHeight,position.Y+(y-anchor.Y)/ratio));
         var center = Face.Center;
         var vector = position-center;
         double edge=profile.Wheel.Outer-5;
-        if (profile.Shape == "Wheel" && vector.Length > edge)
+        if (Face.Layout == "Wheel" && vector.Length > edge)
             position = center + vector * (edge/vector.Length);
         moved = true;
     }
     void ProcessMotion()
     {
-        if (!moved) return;
+        if (!moved || press!=null) return;
         moved = false;
         if (centered && (position-Face.Center).Length<10) return;
         centered=false;
@@ -168,6 +189,12 @@ partial class Overlay : Window
         if (!Capturing) return;
         if (!OwnsFocus) { Finish(null,false); return; }
         ProcessMotion();
+        if (flash.IsRunning && flash.ElapsedMilliseconds>=110)
+        {
+            flash.Reset();
+            Face.Pressed=false;
+            Face.InvalidateVisual();
+        }
         if (!hover.IsRunning) return;
         Face.Progress = Math.Min(1,hover.Elapsed.TotalMilliseconds/dwell);
         Face.InvalidateVisual();
@@ -176,6 +203,8 @@ partial class Overlay : Window
     void Select(int i, bool pointer)
     {
         hover.Reset();
+        flash.Reset();
+        Face.Pressed=false;
         Face.Selected = i;
         Face.Progress = 0;
         Face.InvalidateVisual();
@@ -186,12 +215,13 @@ partial class Overlay : Window
         }
         var entry = Face.Items[i];
         dwell=entry.Delay(profile);
-        Hint.Text = entry.Name + "   ·   " + entry.Caption +
+        Hint.Text = entry.Name + "   ·   " + entry.Caption + (entry.Action=="Tap" ? "" : "   ·   "+entry.Action) +
             (profile.Descriptions && entry.Hint.Length > 0 ? "   —   " + entry.Hint : "");
         if (pointer && entry.OnHover(profile) && (entry.Folder || entry.Key.Code!=0)) hover.Start();
     }
     public void Step(int direction)
     {
+        if (!Capturing || press!=null) return;
         ProcessMotion();
         int n = Face.Items.Count;
         int i = Face.Selected;
@@ -204,22 +234,69 @@ partial class Overlay : Window
     }
     void Back()
     {
-        if (path.Count == 0) Finish(null,true);
+        if (press!=null) return;
+        if (path.Count == 0) { if (!profile.StayOpen) Finish(null,true); }
         else { path.Pop(); Level(); }
+    }
+    void RunLive(Entry entry,CancellationToken released)
+    {
+        hover.Reset();
+        if (!entry.Continuous)
+        {
+            Face.Pressed=true;
+            flash.Restart();
+        }
+        Face.Progress=0;
+        Face.InvalidateVisual();
+        if (rehearsal)
+        {
+            lastTest=entry;
+            Hint.Text="Test  ·  "+entry.Action+"  ·  "+entry.Caption+"  ·  No keys sent";
+        }
+        else Live?.Invoke(entry,released);
+    }
+    public void ControlPressed(int code,int mods)
+    {
+        if (!Capturing || press!=null || (code!=1 && !profile.Choose.Matches(code,mods))) return;
+        ProcessMotion();
+        if (Face.Layout=="Canvas" && centered && !keyboard) Select(Face.Hit(position),false);
+        if (Face.Selected<0 || !Face.Items[Face.Selected].Continuous) return;
+        flash.Reset();
+        press=new CancellationTokenSource();
+        pressedControl=code;
+        Face.Pressed=true;
+        RunLive(Face.Items[Face.Selected],press.Token);
+    }
+    bool EndPress(int code)
+    {
+        if (press==null || code!=pressedControl) return false;
+        press.Cancel();
+        press.Dispose();
+        press=null;
+        Face.Pressed=false;
+        Face.InvalidateVisual();
+        if (!profile.StayOpen) Finish(null,true);
+        return true;
     }
     void Pick()
     {
-        if (!Capturing) return;
+        if (!Capturing || press!=null) return;
         ProcessMotion();
         if (Face.Selected < 0) { Back(); return; }
         var entry = Face.Items[Face.Selected];
         if (entry.Folder) { path.Push(entry); Level(); }
-        else Finish(entry,true);
+        else if (!entry.Continuous)
+        {
+            if (profile.StayOpen) RunLive(entry,CancellationToken.None);
+            else Finish(entry,true);
+        }
     }
     void KeyPressed(object sender, KeyEventArgs e)
     {
         e.Handled = true;
         int code = Binding.Normalize(Virtual(e));
+        int mods=(int)Keyboard.Modifiers & 7;
+        if (!e.IsRepeat && !profile.Choose.Mouse) ControlPressed(code,code is 16 or 17 or 18 ? 0 : mods);
         modifierTap = code is 16 or 17 or 18 ? code : 0;
         if (modifierTap!=0) return;
         if (code == 27) Finish(null,true);
@@ -228,18 +305,21 @@ partial class Overlay : Window
     }
     void Navigate(int code, int mods)
     {
-        if (profile.Next.Matches(code,mods)) Step(1);
+        if (profile.Open.Matches(code,mods)) Finish(null,true);
+        else if (profile.Next.Matches(code,mods)) Step(1);
         else if (profile.Previous.Matches(code,mods)) Step(-1);
         else if (profile.Back.Matches(code,mods)) Back();
         else if (profile.Choose.Matches(code,mods))
         {
             if (profile.Choose.Mouse) Pick();
+            else if (profile.Choose.Modifier) Pick();
             else pendingKey = code;
         }
     }
     public void TargetKey(int vk,int mods)
     {
         if (!Capturing || !OwnsFocus) return;
+        if (EndPress(vk)) return;
         if (vk==27 || profile.Open.Matches(vk,mods)) Finish(null,true);
         else if (profile.Choose.Matches(vk,mods)) Pick();
         else Navigate(vk,mods);
@@ -248,6 +328,7 @@ partial class Overlay : Window
     {
         if (!Capturing) return;
         modifierTap=0;
+        if (EndPress(code)) return;
         if (code == 1) Pick();
         else if (code == 2) Back();
         else if (profile.Open.Matches(code,mods)) Finish(null,true);
@@ -257,6 +338,9 @@ partial class Overlay : Window
     {
         if (closed) return;
         closed = true;
+        press?.Cancel();
+        press?.Dispose();
+        press=null;
         timer.Stop();
         bool owned = ready && OwnsFocus;
         if (owned && !KeepFocus)
@@ -267,6 +351,6 @@ partial class Overlay : Window
         }
         Hide();
         Close();
-        finished(entry,restore && owned);
+        finished(entry ?? lastTest,restore && owned);
     }
 }

@@ -38,9 +38,17 @@ partial class Editor : Window
         test = rehearse;
         Height = Math.Min(Height,SystemParameters.WorkArea.Height-12);
         Width = Math.Min(Width,SystemParameters.WorkArea.Width-12);
-        Preview.MouseMove += (_,e) => Highlight(Preview.Hit(e.GetPosition(Preview)));
+        Preview.Designing=true;
+        Preview.MouseLeftButtonDown += StartTileDrag;
+        Preview.MouseMove += PreviewMotion;
+        Preview.LostMouseCapture += (_,_)=>dragTile=null;
         Preview.MouseLeave += (_,_) => Highlight(Items.IndexOf(editing));
         Preview.MouseLeftButtonUp += (_,e) => {
+            if (OnCanvas)
+            {
+                Preview.ReleaseMouseCapture();
+                return;
+            }
             int i = Preview.Hit(e.GetPosition(Preview));
             if (i >= 0) Edit(Items[i]);
         };
@@ -59,7 +67,9 @@ partial class Editor : Window
     {
         Preview.Selected = i;
         Preview.InvalidateVisual();
-        if (i < 0) PreviewHint.Text = "Select an item to edit it   ·   Test overlay to practice";
+        if (OnCanvas && i<0)
+            PreviewHint.Text="Drag to move  ·  Resize at the mint corner  ·  Double-click to add";
+        else if (i < 0) PreviewHint.Text = "Select an item to edit it   ·   Test overlay to practice";
         else
         {
             var entry = Items[i];
@@ -110,11 +120,15 @@ partial class Editor : Window
             if (i!=tab) button.Background=button.BorderBrush=Brushes.Transparent;
             Tabs.Children.Add(button);
         }
+        syncTile=null;
+        if (OnCanvas) CanvasTile.ArrangeMissing(Items);
+        Preview.Editing=Items.IndexOf(editing);
+        Preview.CanvasFolder=CanvasFolder;
         Preview.StyleSet = draft;
         Preview.Resize();
         Preview.Level = path.Count == 0 ? "Main menu" : path.Peek().Name;
         Preview.Items = Items;
-        PreviewTitle.Text = DeckName + "    /    " + draft.Shape;
+        PreviewTitle.Text = DeckName + "    /    " + Preview.Layout;
         Highlight(Items.IndexOf(editing));
         UpdateStatus();
         if (tab==3) Menus();
@@ -154,13 +168,15 @@ partial class Editor : Window
     {
         if (recorder!=null) { StopRecording(); return; }
         if (editing==null) return;
+        if (Preview.IsMouseCaptured) Preview.ReleaseMouseCapture();
         Items.Remove(editing);
         if (originalEntry!=null) Items.Insert(originalIndex,originalEntry);
         Edit(null);
     }
     void MenuList()
     {
-        Header(Preview.Level,Items.Count+" / 12 items    ·    Select to edit or open a folder",
+        if (OnCanvas) CanvasTools();
+        Header(Preview.Level,Items.Count+" / "+LevelLimit+" items    ·    Select to edit or open a folder",
             path.Count==0 ? null : () => { path.Pop(); Refresh(); });
         foreach (var entry in Items)
         {
@@ -169,7 +185,7 @@ partial class Editor : Window
                 Width=34, Height=34, Background=Ink(entry.Background=="" ? "#323149" : entry.Background), CornerRadius=new CornerRadius(7),
                 Margin=new Thickness(0,0,11,0) };
             row.Children.Add(tile);
-            var badge = new Border { Child=Text(entry.Caption,13,entry.Folder ? "#80E4D0" : entry.Key.Code==0 ? "#FF9BAC" : "#CBCBE6"),
+            var badge = new Border { Child=Text((entry.Action!="Tap" ? entry.Action+"  ·  " : "")+entry.Caption,13,entry.Folder ? "#80E4D0" : entry.Key.Code==0 ? "#FF9BAC" : "#CBCBE6"),
                 Background=Ink("#1A1B2A"), CornerRadius=new CornerRadius(5),
                 Padding=new Thickness(9,3,9,4), VerticalAlignment=VerticalAlignment.Center };
             DockPanel.SetDock(badge,Dock.Right);
@@ -201,10 +217,16 @@ partial class Editor : Window
         add.Margin=new Thickness(0,0,5,0);
         var folder = Btn("＋   Folder",()=>Add(true));
         folder.Margin=new Thickness(5,0,0,0);
-        add.IsEnabled=Items.Count<Profile.Capacity;
+        add.IsEnabled=Items.Count<LevelLimit;
         folder.IsEnabled=add.IsEnabled && path.Count<9;
         bar.Children.Add(add);
         bar.Children.Add(folder);
+        var keyboard=Btn("＋ Keyboard",AddKeyboardFolder);
+        keyboard.ToolTip="Add a folder with an editable keyboard canvas";
+        keyboard.IsEnabled=folder.IsEnabled;
+        keyboard.Margin=new Thickness(8,0,0,0);
+        foreach (var button in new[]{add,folder,keyboard}) button.Padding=new Thickness(4,9,4,9);
+        bar.Children.Add(keyboard);
         Actions.Children.Add(bar);
     }
     void SelectMenu(int index)
@@ -233,7 +255,7 @@ partial class Editor : Window
         Header("Menus","Select a menu to edit. Save to make it active.");
         Input("Selected menu name",DeckName,28,value=>{
             library.Current.Name=value;
-            PreviewTitle.Text=value+"    /    "+draft.Shape;
+            PreviewTitle.Text=value+"    /    "+Preview.Layout;
             UpdateStatus();
         });
         Caption("Available menus");
@@ -256,6 +278,9 @@ partial class Editor : Window
             button.HorizontalContentAlignment=HorizontalAlignment.Stretch;
             Panel.Children.Add(button);
         }
+        var keyboard=Btn("＋   Keyboard canvas",AddKeyboard,true);
+        keyboard.Margin=new Thickness(0,8,0,0);
+        Panel.Children.Add(keyboard);
         var note=Text("Each menu keeps its own shortcuts, commands and appearance. Use Switch menu in the tray to change menus without opening settings.",13,"#AFB3D1");
         note.TextWrapping=TextWrapping.Wrap;
         note.Margin=new Thickness(0,12,0,0);
@@ -279,6 +304,7 @@ partial class Editor : Window
     void Add(bool folder)
     {
         Entry entry = folder ? new Entry { Name="New folder", Icon="Folder", Children=new() } : new();
+        if (OnCanvas) entry.Tile=CanvasTile.Place(Items,new CanvasTile());
         Items.Add(entry);
         Edit(entry);
         originalEntry=null;
@@ -366,10 +392,30 @@ partial class Editor : Window
             ()=> Edit(null));
         Input("Name",e.Name,32,value=>e.Name=value);
         if (!e.Folder) Record("Send shortcut",e.Key,value=>e.Key=value,false);
+        if (OnCanvas) TileInspector(e);
+        if (e.Folder)
+        {
+            if (e.Children.Count<=Profile.Capacity || draft.Shape=="Canvas")
+                Choice("Inside folder",new[]{"Menu layout","Canvas"},e.CanvasFolder ? "Canvas" : "Menu layout",
+                    value=>e.CanvasFolder=value=="Canvas");
+            else Caption("Canvas folder   ·   More than 12 items");
+        }
+        if (!e.Folder)
+        {
+            Choice("Key action",Profile.Actions,e.Action,value=>e.Action=value);
+            if (e.Action is "Double tap" or "Repeat")
+                Range("Time between presses",40,1000,10,e.Interval," ms",v=>e.Interval=v);
+            if (e.Continuous)
+            {
+                var help=Text("Hold the left mouse button or Select. Release to stop. Hover is disabled for this command.",13,"#80E4D0");
+                help.TextWrapping=TextWrapping.Wrap;
+                Panel.Children.Add(help);
+            }
+        }
         var styles=Profile.Styles.Where(mode=>!e.Folder || mode!="Key only");
         Choice("Display",new[]{"Default"}.Concat(styles),e.Display,value=>e.Display=value);
         ImageRow(e);
-        Choice(e.Folder ? "Enter folder" : "Run command",new[]{"Default","Click","Hover"},e.Trigger,value=>e.Trigger=value);
+        if (!e.Continuous) Choice(e.Folder ? "Enter folder" : "Run command",new[]{"Default","Click","Hover"},e.Trigger,value=>e.Trigger=value);
         if (e.OnHover(draft))
         {
             Choice("Hover timing",new[]{"Menu default","Custom"},e.Dwell==0 ? "Menu default" : "Custom",
@@ -503,7 +549,13 @@ partial class Editor : Window
     void Appearance()
     {
         Header("Appearance","Choose a layout and adjust the overlay.");
-        Choice("Layout",Profile.Shapes,draft.Shape,v=>draft.Shape=v);
+        if (CanvasFolder) Caption("Canvas folder   ·   Layout below applies to the main menu.");
+        Choice("Layout",draft.RequiresCanvas ? new[]{"Canvas"} : Profile.Shapes,draft.Shape,v=>draft.Shape=v);
+        if (OnCanvas)
+        {
+            if (draft.RequiresCanvas) Caption("Other layouts support up to 12 items per level.");
+            Panel.Children.Add(Btn("Arrange commands  ›",()=>{ tab=0; Refresh(); },true));
+        }
         Caption("Overlay labels  ·  Leave all off for menu only");
         var labels=new WrapPanel();
         void Toggle(string name,bool enabled,Action<bool> set)
@@ -517,7 +569,7 @@ partial class Editor : Window
         Toggle("Item hint",draft.ShowHint,v=>draft.ShowHint=v);
         Toggle("Key guide",draft.ShowGuide,v=>draft.ShowGuide=v);
         Panel.Children.Add(labels);
-        if (draft.Shape=="Wheel") WheelControls();
+        if (Preview.Layout=="Wheel") WheelControls();
         Choice("Item display",Profile.Styles,draft.Display,v=>draft.Display=v);
         Palette("Accent",draft.Accent,v=>draft.Accent=v,false);
         Choice("Pointer",Profile.Cursors,draft.Cursor,v=>draft.Cursor=v);
@@ -529,6 +581,9 @@ partial class Editor : Window
     {
         Header("Controls","Select a binding, then press a key or mouse button.");
         Record("Open / close overlay",draft.Open,v=>draft.Open=v);
+        Choice("After a command",new[]{"Close menu","Stay open"},draft.StayOpen ? "Stay open" : "Close menu",
+            v=>draft.StayOpen=v=="Stay open");
+        if (draft.StayOpen) Caption("Close with Esc or the opener. Back only leaves folders.");
         Record("Previous item",draft.Previous,v=>draft.Previous=v);
         Record("Next item",draft.Next,v=>draft.Next=v);
         Record("Select",draft.Choose,v=>draft.Choose=v);
@@ -537,7 +592,14 @@ partial class Editor : Window
         Choice("Run commands",Profile.Modes,draft.Execute,v=>draft.Execute=v);
         Range("Hover delay",150,1500,50,draft.Dwell," ms",v=>draft.Dwell=v);
         var delivery=draft.Delivery;
-        Choice("Focus while open",new[]{"Focus overlay","Keep target focused"},delivery.KeepFocus ? "Keep target focused" : "Focus overlay",
+        if (draft.NeedsLiveInput)
+        {
+            var focus=Text("Stay open, Hold and Repeat keep the target focused so it can receive keys while the menu is visible.",13,"#80E4D0");
+            focus.TextWrapping=TextWrapping.Wrap;
+            focus.Margin=new Thickness(0,12,0,0);
+            Panel.Children.Add(focus);
+        }
+        else Choice("Focus while open",new[]{"Focus overlay","Keep target focused"},delivery.KeepFocus ? "Keep target focused" : "Focus overlay",
             v=>delivery.KeepFocus=v=="Keep target focused");
         Choice("Keyboard delivery",new[]{"Scan codes","Virtual keys"},delivery.VirtualKeys ? "Virtual keys" : "Scan codes",
             v=>delivery.VirtualKeys=v=="Virtual keys");

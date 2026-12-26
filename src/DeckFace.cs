@@ -16,11 +16,18 @@ sealed class DeckFace : FrameworkElement
     public bool PointerAtCenter;
     public double Progress;
     const double Tau = 2 * PI;
-    public double Side => StyleSet.Shape=="Wheel" ? Max(500,2*StyleSet.Wheel.Outer+24) : 500;
-    public Point Center => new(Side/2,Side/2);
+    public bool CanvasFolder;
+    public string Layout => CanvasFolder ? "Canvas" : StyleSet.Shape;
+    public bool Designing;
+    public int Editing = -1;
+    public bool Pressed;
+    public double BoardWidth => Layout=="Canvas" ? CanvasTile.BoardWidth : Side;
+    public double BoardHeight => Layout=="Canvas" ? CanvasTile.BoardHeight : Side;
+    public double Side => Layout=="Wheel" ? Max(500,2*StyleSet.Wheel.Outer+24) : 500;
+    public Point Center => new(BoardWidth/2,BoardHeight/2);
     public void Resize()
     {
-        Width=Height=Side;
+        Width=BoardWidth; Height=BoardHeight;
         InvalidateVisual();
     }
     static readonly Dictionary<string, SolidColorBrush> brushes = new();
@@ -39,8 +46,9 @@ sealed class DeckFace : FrameworkElement
     Point Polar(double r, double a) => new(Center.X + r * Sin(a), Center.Y - r * Cos(a));
     Rect Cell(int i)
     {
+        if (Layout=="Canvas") return Items[i].Tile.Bounds;
         int n = Items.Count;
-        if (StyleSet.Shape == "Stack")
+        if (Layout == "Stack")
         {
             double step = Min(68, 468.0 / n);
             return new Rect(91, 250 + (i - n / 2.0) * step + 2, 318, step - 4);
@@ -54,7 +62,13 @@ sealed class DeckFace : FrameworkElement
     public int Hit(Point p)
     {
         if (Items.Count == 0) return -1;
-        if (StyleSet.Shape == "Wheel")
+        if (Layout=="Canvas")
+        {
+            for (int i=Items.Count-1;i>=0;i--)
+                if (Cell(i).Contains(p) && Items[i].Tile.Outline().FillContains(p)) return i;
+            return -1;
+        }
+        if (Layout == "Wheel")
         {
             var delta = p - Center;
             if (delta.Length < StyleSet.Wheel.Inner || delta.Length > StyleSet.Wheel.Outer) return -1;
@@ -97,10 +111,18 @@ sealed class DeckFace : FrameworkElement
     protected override void OnRender(DrawingContext dc)
     {
         if (Items == null) return;
-        dc.DrawRectangle(Brushes.Transparent,null,new Rect(0,0,Side,Side));
+        bool canvas=Layout=="Canvas";
+        dc.DrawRectangle(Brushes.Transparent,null,new Rect(0,0,BoardWidth,BoardHeight));
+        if (canvas && Designing)
+        {
+            var line=new Pen(Ink("#3F777FA3"),1);
+            for (int x=0;x<=BoardWidth;x+=40) dc.DrawLine(line,new Point(x,0),new Point(x,BoardHeight));
+            for (int y=0;y<=BoardHeight;y+=40) dc.DrawLine(line,new Point(0,y),new Point(BoardWidth,y));
+            dc.DrawRectangle(null,new Pen(Ink("#69668A"),2),new Rect(0,0,BoardWidth,BoardHeight));
+        }
         var p = StyleSet;
         var ring=p.Wheel;
-        bool wheel = p.Shape == "Wheel", stack = p.Shape == "Stack";
+        bool wheel = Layout == "Wheel", stack = Layout == "Stack";
         int n = Items.Count;
         var current = Selected >= 0 && Selected < n ? Items[Selected] : null;
         string accent = current != null && current.Tint != "" ? current.Tint : p.Accent;
@@ -132,12 +154,18 @@ sealed class DeckFace : FrameworkElement
             double angle = i*Tau/n;
             var rect = Cell(i);
             Point pt = wheel ? Polar(ring.Radius, angle) : new Point(rect.Left + rect.Width/2, rect.Top + rect.Height/2);
-            var shape = wheel ? Slice(angle,Tau/n) : new RectangleGeometry(rect,12,12);
+            var shape = wheel ? Slice(angle,Tau/n) : canvas ? e.Tile.Outline() : new RectangleGeometry(rect,12,12);
             bool filled=e.Background!="" && e.Opacity>0;
             if (filled)
             {
                 dc.PushOpacity(e.Opacity/100.0);
                 dc.DrawGeometry(Ink(e.Background),null,shape);
+                dc.Pop();
+            }
+            if (active && (canvas || Pressed))
+            {
+                dc.PushOpacity(Pressed ? .45 : .14);
+                dc.DrawGeometry(Ink(tint),null,shape);
                 dc.Pop();
             }
             dc.DrawGeometry(null,new Pen(Ink(active ? tint : "#91666F93"), active ? 3.5 : 1.3)
@@ -150,6 +178,13 @@ sealed class DeckFace : FrameworkElement
             double room=Tau*ring.Radius/n-ring.GapFor(n);
             double itemScale=wheel ? Min(Max(.42,ring.Size/112.0),Min(3,room/74)) : 1;
             double width = stack ? 190 : wheel ? Min(114,Min(room*.84,ring.Size*.9)/itemScale) : rect.Width-12;
+            if (canvas)
+            {
+                double usable=rect.Width*(e.Tile.Shape is "Ellipse" or "Hexagon" ? .68 : .88);
+                itemScale=Min(1.6,Min(rect.Height/(keyOnly ? 44 : only ? 58 : 86),usable/(keyOnly ? 34 : 54)));
+                width=usable/itemScale;
+                dc.PushClip(shape);
+            }
             dc.PushTransform(new ScaleTransform(itemScale,itemScale,x,y));
             if (keyOnly)
             {
@@ -186,15 +221,29 @@ sealed class DeckFace : FrameworkElement
                 Label(dc,caption,stack && noIcon ? x+95 : x, stack ? y : y+19,font,
                     foreground,stack && noIcon ? 114 : width);
             }
-            if (active && Progress > 0)
+            if (!canvas && active && Progress > 0)
                 dc.DrawRoundedRectangle(Ink(tint), null, new Rect(x-24,y+(stack ? rect.Height/2-5 : 33),48*Progress,3),1,1);
             dc.Pop();
+            if (canvas)
+            {
+                if (active && Progress>0)
+                    dc.DrawRectangle(Ink(tint),null,new Rect(rect.Left,rect.Bottom-6,rect.Width*Progress,6));
+                dc.Pop();
+            }
             if (e.Folder)
             {
-                var at = wheel ? Polar(ring.Outer-Min(9,ring.Size*.12),angle) : new Point(rect.Right-12,rect.Top+12);
+                var at = wheel ? Polar(ring.Outer-Min(9,ring.Size*.12),angle) : canvas ? new Point(x,rect.Top+6) : new Point(rect.Right-12,rect.Top+12);
                 dc.DrawEllipse(Ink(tint),null,at,3.5,3.5);
             }
         }
-        if (n == 0 && !wheel) Label(dc,"Add a command",250,250,22,p.Accent,280);
+        if (canvas && Designing && Editing>=0 && Editing<n)
+        {
+            var r=Cell(Editing);
+            dc.DrawRectangle(null,new Pen(Ink("#62E5C7"),2) { DashStyle=DashStyles.Dash },r);
+            dc.DrawRoundedRectangle(Ink("#62E5C7"),new Pen(Ink("#151723"),2),
+                new Rect(r.Right-14,r.Bottom-14,20,20),4,4);
+        }
+        if (n == 0 && !wheel) Label(dc,canvas ? "Double-click to add a command" : "Add a command",
+            Center.X,Center.Y,24,p.Accent,460);
     }
 }

@@ -1,6 +1,6 @@
 # OrbitDeck
 
-A configurable shortcut menu for Windows games and desktop applications. Call up a wheel, grid or stack of actions, navigate folders and send a single key or a simultaneous chord to the window you started from.
+A configurable shortcut menu for Windows games and desktop applications. Build a wheel, grid, stack or freeform canvas. Navigate folders and tap, double-tap, hold or repeat a key or chord in the original window.
 
 ## Run
 
@@ -8,10 +8,35 @@ Double-click [OrbitDeck.exe](./OrbitDeck.exe) in the project root on Windows 10 
 
 1. On first launch choose **Test overlay** to rehearse. Select **Squad → Rally**; settings should report **Ctrl+G** without sending any keys.
 2. In **Commands**, click a command to edit it. Click its shortcut, hold e.g. **Shift + I + 1** or **J + G + H** together and release. Up to eight non-modifier keys plus Ctrl, Shift and Alt can overlap. This is a chord, not a timed sequence. Choose a glyph, icon color, item background and intensity. Select **Done** to return.
-3. Use **+ Folder** to create a nested level. Open an existing folder by name, or use its **⋯** button to edit its appearance, order or activation. Each level holds 1–12 items; up to ten levels. Changes are drafts until **Save & close**.
+3. Use **+ Folder** to create a nested level. Open an existing folder by name, or use its **⋯** button to edit its appearance, order or activation. Each level holds 1–12 items, or up to 120 on Canvas; up to ten levels. Changes are drafts until **Save & close**.
 4. In **Appearance**, pick the layout, icon / label style, cursor and scale. The area around the menu is fully transparent at 0% dimming (default). This setting is independent of item backgrounds. Use **Controls** to rebind the opener and navigation or change click / hover behavior. Try a longer delay before enabling hover execution.
 5. **Save & close** keeps OrbitDeck in the notification area. Focus the target application and press **F8**. The sample bindings are illustrative, not tied to a particular game. Match them to your actual controls.
 6. Double-click the tray icon or run the EXE again to edit. The tray menu can pause the shortcut or exit. Settings suspend global shortcuts; **Test overlay** works with the draft.
+
+### Build a keyboard or custom canvas
+
+- **Commands → + Keyboard** adds an editable keyboard folder to the current level, including inside a wheel. The parent layout is unchanged. For a standalone menu, use **Menus → + Keyboard canvas**. This creates a separate 56-key preset with **Stay open** and a short tap duration. In a folder the parent menu's timing and closing preferences apply; any key conflicting with its opener is skipped.
+- Choose **Appearance → Layout → Canvas** to arrange a menu, or edit a folder with **⋯ → Inside folder → Canvas** to change just its contents. Switching layouts preserves existing placements. A level with more than 12 items needs Canvas.
+- Drag tiles in the preview, pull the mint corner to resize, or enter **X**, **Y**, **Width** and **Height**. Press Enter or leave the field to apply. The board is 960 × 560 logical pixels; minimum tile size is 32 × 32. Turn off **Snap 8 px** or hold Alt for free movement.
+- Double-click empty space to add a command, or select a tile and choose **Duplicate**. Choose rounded, rectangular, pill, ellipse or hexagon outlines. The pointer follows the actual outline. Later items are on top; use the list and ↑ / ↓ to reach or reorder overlapping tiles. Esc cancels the current edit.
+- The preset uses Windows key bindings, not literal text. The active keyboard layout determines the characters. Modifier tiles send individual keys, not a sticky modifier for the next tile. Record a chord such as **Ctrl+C** for a combination.
+
+### Key actions and staying open
+
+**Controls → After a command → Stay open** keeps the current folder and pointer after each command. Close with **Esc** or the opener. Back or an empty click returns to the parent without closing at the root. The original **Close menu** behavior remains the default.
+
+Choose **Commands → a command → Key action**:
+
+| Action | Result |
+| --- | --- |
+| Tap | One press using the menu's hold duration. |
+| Double tap | Two complete presses with a configurable gap. |
+| Hold | Press the left mouse button or Select to hold the key or chord. Release that same control to stop, even after moving off the tile. |
+| Repeat | Repeat complete presses while the control is held. Release to stop. |
+
+Double tap and Repeat have a per-command gap of 40–1000 ms between release and the next press. Hold and Repeat start on press without the initial delivery delay, ignore hover, and close on release unless **Stay open** is on. In a persistent menu, hover fires once until you leave and re-enter. For fast typing, reduce **Wait before sending** and **Key hold duration**. Up to eight commands (including the current one) are serialized to avoid overlapping chords. Closing cancels pending work.
+
+Stay open, Hold and Repeat keep the target focused for the entire menu so it can receive input while the overlay is visible. Other keys can still reach the target. Losing the target closes the overlay and stops delivery. **Test overlay** rehearses without sending keys.
 
 ### Multiple menus
 
@@ -21,7 +46,7 @@ In **Menus**, use **New** for a blank menu or **Duplicate** to start from an ind
 | --- | --- |
 | F8 | Open or close |
 | Left click / Enter | Activate selection, or step back on empty space |
-| Right click / Backspace | Parent folder; close at root |
+| Right click / Backspace | Parent folder; close at root unless Stay open is on |
 | Wheel / Left / Right | Move selection |
 | Escape | Cancel the whole menu |
 
@@ -70,4 +95,5 @@ The [offscreen check](tests/Layouts.ps1) loads the packaged executable to verify
 powershell -NoProfile -File tests/Layouts.ps1 -Output $env:TEMP
 powershell -NoProfile -File tests/Desktop.ps1 -Output $env:TEMP
 powershell -NoProfile -File tests/Desktop.ps1 -Output $env:TEMP -Visual
+powershell -NoProfile -File tests/Desktop.ps1 -Output $env:TEMP -Live
 ```

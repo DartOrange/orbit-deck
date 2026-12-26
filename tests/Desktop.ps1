@@ -1,4 +1,4 @@
-param([Parameter(Mandatory=$true)][string]$Output, [switch]$Visual)
+param([Parameter(Mandatory=$true)][string]$Output, [switch]$Visual, [switch]$Live)
 $ErrorActionPreference='Stop'
 if (Get-Process OrbitDeck -ErrorAction SilentlyContinue) { throw 'Exit the running OrbitDeck instance before this check.' }
 Add-Type -AssemblyName PresentationFramework,System.Windows.Forms,System.Drawing
@@ -9,6 +9,7 @@ public static class Probe {
  [StructLayout(LayoutKind.Sequential)] public struct Last {public int size; public uint tick;}
  [DllImport("user32.dll")] static extern bool GetLastInputInfo(ref Last data);
  public static uint Idle() {var d=new Last{size=8};GetLastInputInfo(ref d);return (uint)Environment.TickCount-d.tick;}
+ [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int vk);
  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr w);
  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
  [DllImport("user32.dll")] public static extern int GetWindowThreadProcessId(IntPtr w,out int id);
@@ -152,10 +153,145 @@ try {
         Send-TestKey 13
         Assert-Focus $editor
         Save-Editor 'rehearsal'
+        Click-TestPoint 530 66
+        Click-TestPoint 835 254
+        Save-Editor 'canvas-appearance'
+        function Move-TestTile($x,$y,$dx,$dy) {
+            Assert-Focus $editor
+            [void][Probe]::SetCursorPos(($rect.X+$x),($rect.Y+$y))
+            Pump-Events 90
+            [Probe]::mouse_event(2,0,0,0,0)
+            try {
+                Pump-Events 150
+                [void][Probe]::SetCursorPos(($rect.X+$x+$dx),($rect.Y+$y+$dy))
+                Pump-Events 160
+            } finally { [Probe]::mouse_event(4,0,0,0,0) }
+            Pump-Events 180
+        }
+        Move-TestTile 178 373 -50 -80
+        Save-Editor 'canvas-moved'
+        Move-TestTile 163 318 33 27
+        Save-Editor 'canvas-resized'
         Click-TestPoint 1012 741
         if (!(Test-Path $deck)) {throw 'Save did not persist'}
-        [OrbitDeck.DeckLibrary]::Load($deck).Validate()
-        Write-Output 'Rehearsal and save passed'
+        $actual=[OrbitDeck.DeckLibrary]::Load($deck).Current.Menu
+        $tile=$actual.Items[0].Tile
+        if ($actual.Shape -ne 'Canvas' -or $tile.X -ge 120 -or $tile.Y -ge 80 -or $tile.Width -le 170 -or $tile.Height -le 120) {
+            throw "Unexpected drag result: $($actual.Shape) $($tile.Bounds)"
+        }
+        Write-Output "Rehearsal, canvas drag, resize and save passed: $($tile.Bounds)"
+        return
+    }
+    if ($Live) {
+        $profile.Shape='Canvas'
+        $profile.StayOpen=$true
+        $profile.Delivery.Delay=0
+        $profile.Delivery.Hold=50
+        $profile.Items[0].Action='Double tap'
+        $profile.Items[1].Action='Hold'
+        $profile.Items[2].Children[0].Action='Repeat'
+        $profile.Items[3].Key=[OrbitDeck.Binding]::new(13)
+        $library.Current.Menu=$profile
+        $library.Save($deck)
+        $peer.Add_KeyDown({ if ($_.KeyValue -eq 13) { $keys.Add('+13') } })
+        $peer.Add_KeyUp({ if ($_.KeyValue -eq 13) { $keys.Add('-13') } })
+        function Assert-Live([bool]$visible) {
+            Assert-Focus $peer.Handle
+            $exists=[Probe]::FindWindow([IntPtr]::Zero,'OrbitDeck overlay') -ne [IntPtr]::Zero
+            if ($exists -ne $visible) {throw "Unexpected live overlay visibility: $exists"}
+        }
+        function Send-Control([byte]$vk) { Assert-Live $true; Send-TestKey $vk }
+        Start-Deck
+        Assert-Focus $peer.Handle
+        Send-TestKey 119
+        Pump-Events 500
+        Assert-Live $true
+        $keys.Clear()
+        Send-Control 8
+        Send-Control 39
+        Send-Control 13
+        Pump-Events 300
+        if ("$keys" -ne '+77 -77 +77 -77') {throw "Double tap: $keys"}
+        Send-Control 39
+        $keys.Clear()
+        [Probe]::mouse_event(2,0,0,0,0)
+        try {
+            Pump-Events 420
+            Assert-Live $true
+            if ("$keys" -ne '+16 +73 +49') {throw "Early hold release: $keys"}
+            Save-View 'canvas-pressed' ($cx-490) ($cy-285) 980 570
+        } finally { [Probe]::mouse_event(4,0,0,0,0) }
+        Pump-Events 160
+        if ("$keys" -ne '+16 +73 +49 -49 -73 -16') {throw "Hold: $keys"}
+        Send-Control 39
+        Send-Control 13
+        Send-Control 39
+        $keys.Clear()
+        [Probe]::keybd_event(13,0,0,0)
+        try { Pump-Events 650 } finally { [Probe]::keybd_event(13,0,2,0) }
+        Pump-Events 150
+        $repeat="$keys"
+        Pump-Events 350
+        if ("$keys" -ne $repeat -or $repeat -notmatch '^(\+17 \+71 -71 -17 ){1,}\+17 \+71 -71 -17( \+17 -17)?$') {throw "Repeat: $keys"}
+        Send-Control 8
+        1..4 | ForEach-Object { Send-Control 39 }
+        $keys.Clear()
+        Send-Control 13
+        Pump-Events 180
+        if ("$keys" -ne '+13 -13') {throw "A sent navigation key was intercepted: $keys"}
+        Send-Control 119
+        Assert-Live $false
+        Send-TestKey 119
+        Pump-Events 400
+        Send-Control 39
+        Send-Control 39
+        $keys.Clear()
+        [Probe]::mouse_event(2,0,0,0,0)
+        try {
+            Pump-Events 250
+            Send-Control 27
+            Pump-Events 180
+            Assert-Live $false
+            if ("$keys" -ne '+16 +73 +49 -49 -73 -16') {throw "Escape during hold: $keys"}
+        } finally { [Probe]::mouse_event(4,0,0,0,0) }
+        Send-TestKey 119
+        Pump-Events 400
+        Send-Control 39
+        Send-Control 39
+        $keys.Clear()
+        [Probe]::mouse_event(2,0,0,0,0)
+        try {
+            Pump-Events 220
+            Send-Control 119
+            Pump-Events 180
+            Assert-Live $false
+            if ("$keys" -ne '+16 +73 +49 -49 -73 -16') {throw "Opener during Shift hold: $keys"}
+        } finally { [Probe]::mouse_event(4,0,0,0,0) }
+        Send-TestKey 119
+        Pump-Events 400
+        Send-Control 39
+        Send-Control 39
+        $keys.Clear()
+        $other=New-Object System.Windows.Forms.Form
+        $other.Text='Focus change receiver'
+        [Probe]::mouse_event(2,0,0,0,0)
+        try {
+            Pump-Events 220
+            if ("$keys" -ne '+16 +73 +49') {throw "Focus loss setup: $keys"}
+            $other.Show()
+            $other.Activate()
+            Pump-Events 350
+            Assert-Focus $other.Handle
+            foreach ($vk in 16,73,49) {
+                if ([Probe]::GetAsyncKeyState($vk) -lt 0) {throw "Still down after focus loss: $vk"}
+            }
+            if ([Probe]::FindWindow([IntPtr]::Zero,'OrbitDeck overlay') -ne [IntPtr]::Zero) {throw 'Overlay survived focus loss'}
+        } finally {
+            [Probe]::mouse_event(4,0,0,0,0)
+            $other.Dispose()
+        }
+        Write-Output 'Focus loss closed the overlay and released the held chord'
+        Write-Output "Live canvas: double tap, mouse hold, nested keyboard repeat ($repeat), Enter output, F8 and Escape cleanup passed"
         return
     }
     Start-Deck

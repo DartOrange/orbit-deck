@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Threading;
@@ -21,6 +22,8 @@ sealed class App : Application
     readonly Forms.ToolStripMenuItem lastAction = new("No command sent yet") { Enabled=false };
     IntPtr keyboardHook;
     bool modifierArmed;
+    int outputModifiers;
+    int ControlModifiers => Modifiers & ~outputModifiers;
     volatile bool cancelDelivery;
     readonly System.Collections.Generic.Dictionary<int,int> heldControls = new();
     readonly HwndSource sink;
@@ -151,6 +154,7 @@ sealed class App : Application
     void StopWatchingKeyboard()
     {
         modifierArmed=false;
+        outputModifiers=0;
         heldControls.Clear();
         if (keyboardHook!=IntPtr.Zero) UnhookWindowsHookEx(keyboardHook);
         keyboardHook=IntPtr.Zero;
@@ -162,15 +166,25 @@ sealed class App : Application
         {
             int vk=Binding.Normalize(Marshal.ReadInt32(data));
             bool down=message.ToInt32() is 0x100 or 0x104;
+            if (Marshal.ReadInt32(data,16)==InputTag)
+            {
+                // A held output chord must not turn the user's F8 into e.g. Shift+F8.
+                int bit=vk switch { 16=>4, 17=>2, 18=>1, _=>0 };
+                outputModifiers=down ? outputModifiers|bit : outputModifiers & ~bit;
+                return CallNextHookEx(keyboardHook,code,message,data);
+            }
             if (busy && vk==27 && down) { cancelDelivery=true; return new IntPtr(1); }
             var active=overlay;
             if (active!=null && active.Capturing && active.KeepFocus)
             {
-                int mods=Modifiers;
+                int mods=ControlModifiers;
+                if (down && heldControls.ContainsKey(vk)) return new IntPtr(1);
                 if (down && (vk==27 || Array.Exists(profile.Controls(),b=>!b.Mouse && b.Matches(vk,mods))))
                 {
                     heldControls[vk]=mods;
                     if (vk==27) Dispatcher.BeginInvoke(new Action(()=>active.TargetKey(27,0)));
+                    else if (profile.Choose.Matches(vk,mods))
+                        Dispatcher.BeginInvoke(new Action(()=>active.ControlPressed(vk,mods)));
                     return new IntPtr(1);
                 }
                 if (heldControls.TryGetValue(vk,out var saved))
@@ -258,10 +272,11 @@ sealed class App : Application
         if (active != null && active.Capturing)
         {
             if (msg == 0x200) active.MousePacket(Marshal.ReadInt32(data),Marshal.ReadInt32(data,4),Marshal.ReadInt32(data,16));
-            if (up)
+            if (down || up)
             {
-                int mods = Modifiers;
-                Dispatcher.BeginInvoke(new Action(() => active.MouseReleased(button,mods)));
+                int mods = ControlModifiers;
+                if (down) Dispatcher.BeginInvoke(new Action(() => active.ControlPressed(button,mods)));
+                else Dispatcher.BeginInvoke(new Action(() => active.MouseReleased(button,mods)));
             }
             if (msg == 0x20A) Dispatcher.BeginInvoke(new Action(() => {
                 if (active.Capturing) active.Step(detail > 0 ? -1 : 1);
@@ -286,11 +301,26 @@ sealed class App : Application
         if (busy || overlay != null || (!test && editor != null)) return;
         var target = GetForegroundWindow();
         if (target == IntPtr.Zero || !Hook()) { Notify("Unable to capture input."); return; }
-        if (!test && p.Delivery.KeepFocus && !WatchKeyboard())
+        if (!test && (p.Delivery.KeepFocus || p.NeedsLiveInput) && !WatchKeyboard())
         {
             if (!p.Open.Mouse) Unhook();
             Notify("Unable to capture menu controls.");
             return;
+        }
+        Task tail=Task.CompletedTask;
+        int queued=0;
+        async Task Deliver(Task previous, Overlay source, Entry command, CancellationToken release)
+        {
+            queued++;
+            try
+            {
+                await previous;
+                if (!source.Capturing || release.IsCancellationRequested) return;
+                var error=await SendCommand(target,command,p.Delivery,()=>!source.Capturing || release.IsCancellationRequested);
+                lastAction.Text=error ?? ("Sent to Windows: "+command.Caption);
+                if (error!=null && error!="Cancelled.") Notify(error);
+            }
+            finally { queued--; }
         }
         overlay = new Overlay(p,test,async (item,restore) => {
             busy = true;
@@ -305,7 +335,8 @@ sealed class App : Application
                     editor?.Rehearsed(item);
                     return;
                 }
-                if (!restore) { Notify(lastAction.Text="Overlay lost focus. Nothing sent."); return; }
+                await tail;
+                if (!restore) { Notify(lastAction.Text="Overlay lost focus. Input stopped."); return; }
                 if (item == null) return;
                 cancelDelivery=false;
                 if (!WatchKeyboard())
@@ -313,7 +344,7 @@ sealed class App : Application
                     Notify(lastAction.Text="Cannot monitor Escape. Nothing sent.");
                     return;
                 }
-                var error=await SendChord(target,item.Key,p.Delivery,()=>cancelDelivery);
+                var error=await SendCommand(target,item,p.Delivery,()=>cancelDelivery);
                 lastAction.Text=error ?? ("Sent to Windows: "+item.Caption);
                 if (error!=null && error!="Cancelled.") Notify(error);
             }
@@ -323,6 +354,11 @@ sealed class App : Application
                 busy = false;
             }
         });
+        overlay.Live=(entry,release)=>{
+            // Serialize taps so successive chords cannot release each other's modifiers.
+            if (queued>=8) { lastAction.Text="Input queue full. Wait for the previous commands."; return; }
+            tail=Deliver(tail,overlay,entry,release);
+        };
         overlay.DeckName = test ? editor.DeckName : library.Current.Name;
         overlay.Present(target);
     }

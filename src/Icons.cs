@@ -31,6 +31,7 @@ static class Icons
         ["Fire"] = "M11,2 Q18,7 16,12 L20,9 Q24,22 12,22 Q1,22 5,10 L8,13 Q12,10 11,2 Z",
         ["Camera"] = "M2,7 H7 L9,4 H15 L17,7 H22 V20 H2 Z M16,13 A4,4 0 1 1 8,13 A4,4 0 1 1 16,13",
         ["Music"] = "M9,17 V5 L21,2 V14 M9,17 A3.5,3 0 1 1 2,17 A3.5,3 0 1 1 9,17 M21,14 A3.5,3 0 1 1 14,14 A3.5,3 0 1 1 21,14",
+        ["Keyboard"] = "M1,5 H23 V19 H1 Z M5,9 h1 M9,9 h1 M13,9 h1 M17,9 h1 M5,12 h1 M9,12 h1 M13,12 h1 M17,12 h1 M7,15 H17",
         ["Diamond"] = "M2,9 L7,3 H17 L22,9 12,22 Z M2,9 H22 M9,9 L12,3 15,9 12,22 Z"
     }.ToDictionary(pair => pair.Key, pair => Geometry.Parse(pair.Value));
 }

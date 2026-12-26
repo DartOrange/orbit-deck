@@ -30,11 +30,17 @@ static class Native
     [StructLayout(LayoutKind.Explicit)]
     struct Payload
     {
-        [FieldOffset(0)] public ushort Vk;
-        [FieldOffset(2)] public ushort Scan;
-        [FieldOffset(4)] public uint Flags;
-        [FieldOffset(8)] public uint Time;
+        [FieldOffset(0)] public KeyboardLayout Key;
         [FieldOffset(0)] public MouseLayout Padding;
+    }
+    // Do not interpret our own arrows, Enter, etc. as live menu controls.
+    internal const int InputTag=0x4F524254;
+    [StructLayout(LayoutKind.Sequential)]
+    struct KeyboardLayout
+    {
+        public ushort Vk, Scan;
+        public uint Flags, Time;
+        public IntPtr Extra;
     }
     [StructLayout(LayoutKind.Sequential)]
     struct MouseLayout
@@ -51,10 +57,10 @@ static class Native
     {
         uint scan = MapVirtualKey((uint)vk, 4);
         bool physical = !virtualKeys && scan != 0 && vk != 19;
-        return new Input { Type = 1, Data = new Payload {
-            Vk = physical ? (ushort)0 : (ushort)vk, Scan = (ushort)(scan & 255),
+        return new Input { Type = 1, Data = new Payload { Key=new KeyboardLayout {
+            Extra=new IntPtr(InputTag), Vk = physical ? (ushort)0 : (ushort)vk, Scan = (ushort)(scan & 255),
             Flags = (physical ? 8u : 0u) | (up ? 2u : 0u) | ((scan >> 8) == 0xE0 ? 1u : 0u)
-        }};
+        }}};
     }
 
     internal static System.Collections.Generic.List<int> PressOrder(Binding key)
@@ -67,8 +73,13 @@ static class Native
         return keys;
     }
 
-    public static async Task<string> SendChord(IntPtr target, Binding key, DeliverySettings settings, Func<bool> cancelled)
+    public static Task<string> SendChord(IntPtr target, Binding key, DeliverySettings settings, Func<bool> cancelled)
+        => SendCommand(target,new Entry { Key=key },settings,cancelled);
+
+    public static async Task<string> SendCommand(IntPtr target, Entry entry, DeliverySettings settings, Func<bool> cancelled)
     {
+        var key=entry.Key;
+        int delay=entry.Continuous ? 0 : settings.Delay;
         if (key.Code==0 || key.Keys().Contains(27)) return "No shortcut assigned. Edit this command first.";
         if (target==IntPtr.Zero) return "Not sent: original window unavailable.";
         // Wait for the user's modifiers to lift; never release a physically held modifier.
@@ -84,19 +95,48 @@ static class Native
         {
             if (cancelled() || Down(27)) return "Cancelled.";
             if (GetForegroundWindow()!=target) return "Not sent: original window lost focus.";
-            if (elapsed.ElapsedMilliseconds>=settings.Delay && !Held()) break;
-            if (elapsed.ElapsedMilliseconds>=settings.Delay+900) return "Not sent: release the held keys.";
+            if (elapsed.ElapsedMilliseconds>=delay && !Held()) break;
+            if (elapsed.ElapsedMilliseconds>=delay+900) return "Not sent: release the held keys.";
             await Task.Delay(10);
         }
-        bool sent = await Play(key, (keys,up) => {
-            if (!up && (cancelled() || Down(27) || GetForegroundWindow()!=target)) return 0;
+        bool Stop() => cancelled() || Down(27) || GetForegroundWindow()!=target;
+        bool sent = await Perform(entry, (keys,up) => {
+            if (!up && Stop()) return 0;
             return (int)SendInput((uint)keys.Length,Array.ConvertAll(keys,k => Stroke(k,up,settings.VirtualKeys)),Marshal.SizeOf<Input>());
-        },settings.Hold,settings.Lead);
+        },settings.Hold,settings.Lead,Stop,Held);
         if (!sent && cancelled()) return "Cancelled.";
         return sent ? null : "Input incomplete. Check window focus and application privileges.";
     }
 
-    internal static async Task<bool> Play(Binding key, Func<int[],bool,int> send,int hold,int lead)
+    internal static Task<bool> Play(Binding key, Func<int[],bool,int> send,int hold,int lead)
+        => Press(key,send,hold,lead,()=>false);
+
+    static async Task<bool> Wait(int milliseconds,Func<bool> stop)
+    {
+        var watch=System.Diagnostics.Stopwatch.StartNew();
+        while (!stop())
+        {
+            int remaining=milliseconds-(int)watch.ElapsedMilliseconds;
+            if (milliseconds>=0 && remaining<=0) return true;
+            await Task.Delay(milliseconds<0 ? 10 : Math.Min(10,remaining)).ConfigureAwait(false);
+        }
+        return false;
+    }
+
+    internal static async Task<bool> Perform(Entry entry,Func<int[],bool,int> send,int hold,int lead,
+        Func<bool> stop,Func<bool> held)
+    {
+        for (int i=0;!stop();i++)
+        {
+            if (i>0 && (!await Wait(entry.Interval,stop).ConfigureAwait(false) || held())) return false;
+            if (!await Press(entry.Key,send,entry.Action=="Hold" ? -1 : hold,lead,stop).ConfigureAwait(false))
+                return false;
+            if (entry.Action!="Repeat" && (entry.Action!="Double tap" || i==1)) return true;
+        }
+        return false;
+    }
+
+    static async Task<bool> Press(Binding key, Func<int[],bool,int> send,int hold,int lead,Func<bool> stop)
     {
         var keys = PressOrder(key).ToArray();
         int prefix=lead>0 ? keys.Length-key.Extra.Count-1 : 0;
@@ -109,10 +149,10 @@ static class Native
             {
                 pressed=send(keys.Take(prefix).ToArray(),false);
                 if (pressed!=prefix) return false;
-                await Task.Delay(lead).ConfigureAwait(false);
+                if (!await Wait(lead,stop).ConfigureAwait(false)) return false;
             }
             pressed+=send(keys.Skip(prefix).ToArray(),false);
-            if (pressed==keys.Length) await Task.Delay(hold).ConfigureAwait(false);
+            if (pressed==keys.Length) await Wait(hold,stop).ConfigureAwait(false);
         }
         finally
         {
